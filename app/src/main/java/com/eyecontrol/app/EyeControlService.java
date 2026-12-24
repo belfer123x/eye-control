@@ -43,8 +43,8 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.eyecontrol.app.core.Controller;
 import com.eyecontrol.app.core.MenuLayout;
 import com.eyecontrol.app.core.Panel;
-import com.eyecontrol.app.core.Swipe;
 import com.eyecontrol.app.core.Recording;
+import com.eyecontrol.app.core.Swipe;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -588,7 +588,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
-        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o);
+        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o,
+                panels.content() != null && panels.content() != menu);
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
@@ -716,6 +717,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         @Override
         public void pause() {
             controller.setPaused(true);
+            DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.PAUSE);
             say(runningText());
         }
     };
@@ -761,6 +763,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         boolean paused = controller.isPaused();
         controller = new Controller(config);
         DiagnosticsView.start(this, wm, overlayParams(WindowManager.LayoutParams.WRAP_CONTENT));
+        raiseCursor(); // the sign must not hide it
         if (paused) {
             controller.setPaused(true);
             DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.PAUSE);
