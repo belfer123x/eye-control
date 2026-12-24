@@ -13,7 +13,9 @@ import java.util.List;
  * axis, so the cursor can still move freely along it.
  *
  * Hysteresis: once a target pulls, it keeps winning until the cursor is clearly
- * away from it, so the cursor doesn't flicker between two neighbors.
+ * away from it or clearly inside another one, so the cursor doesn't flicker
+ * between two neighbors but every small key can still be reached.
+ * Inside two targets at once (a button in a clickable row) the smaller one wins.
  */
 public class Snapper {
     public float strength = 0.6f;     // 0 = off .. 1 = jumps right onto the center
@@ -35,21 +37,26 @@ public class Snapper {
     public float[] apply(float x, float y, int screenW, int screenH) {
         if (strength <= 0 || targets.isEmpty()) return new float[] {x, y};
         float[] best = null;
-        float bestD = Float.MAX_VALUE;
+        float d = Float.MAX_VALUE;
         for (float[] r : targets) {
-            float d = distance(r, x, y);
-            if (r == locked || (locked != null && same(r, locked))) d -= radiusPx * 0.35f; // stickiness
-            if (d < bestD) {
-                bestD = d;
+            float dr = distance(r, x, y);
+            if (best == null || dr < d || (dr == d && area(r) < area(best))) {
+                d = dr;
                 best = r;
             }
         }
-        if (best == null || distance(best, x, y) > radiusPx) {
+        if (d > radiusPx) {
             locked = null;
             return new float[] {x, y};
         }
+        if (locked != null && !same(best, locked) && !wellInside(best, x, y)) { // stickiness
+            float dl = distance(locked, x, y);
+            if (dl <= radiusPx && dl - d < radiusPx * 0.35f) {
+                best = locked;
+                d = dl;
+            }
+        }
         locked = best;
-        float d = distance(best, x, y);
         float w = strength * (1f - d / radiusPx);
         float cx = (best[0] + best[2]) / 2f, cy = (best[1] + best[3]) / 2f;
         boolean pullX = best[2] - best[0] < bigFraction * screenW;
@@ -62,6 +69,16 @@ public class Snapper {
         float dx = Math.max(Math.max(r[0] - x, 0), x - r[2]);
         float dy = Math.max(Math.max(r[1] - y, 0), y - r[3]);
         return (float) Math.hypot(dx, dy);
+    }
+
+    private static float area(float[] r) {
+        return (r[2] - r[0]) * (r[3] - r[1]);
+    }
+
+    /** Inside, and not just at the edge. */
+    private static boolean wellInside(float[] r, float x, float y) {
+        float depth = Math.min(Math.min(x - r[0], r[2] - x), Math.min(y - r[1], r[3] - y));
+        return depth > 0.2f * Math.min(r[2] - r[0], r[3] - r[1]);
     }
 
     private static boolean same(float[] a, float[] b) {

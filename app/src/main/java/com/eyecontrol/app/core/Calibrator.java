@@ -9,8 +9,9 @@ package com.eyecontrol.app.core;
  * smaller than turning), so the screen edges are reachable with a comfortable
  * head movement and small head noise moves the cursor less.
  *
- * Gains are "screen fraction per unit of Face.head()". The neutral pose is
- * not stored: it is taken again (recenter) every time control starts.
+ * Gains are "screen fraction per unit of Face.head()". The pose at the center
+ * dot becomes the neutral pose. It is not saved: it is taken again (recenter)
+ * every time control starts.
  */
 public class Calibrator {
     /** Where the dots are, as screen fractions {x, y}. */
@@ -18,6 +19,9 @@ public class Calibrator {
         {0.5f, 0.5f}, {0.08f, 0.5f}, {0.92f, 0.5f}, {0.5f, 0.08f}, {0.5f, 0.92f},
     };
     public static final double SETTLE = 1.3, COLLECT = 0.9;
+    /** Slow camera or many blinks: wait this much longer for a dot to get enough frames. */
+    static final double EXTRA = 3.0;
+    static final int MIN_FRAMES = 5;
 
     /** Result: gains for left, right, up, down. */
     public static class Gains {
@@ -32,7 +36,7 @@ public class Calibrator {
 
         @Override
         public String toString() {
-            return String.format("L%.1f R%.1f U%.1f D%.1f", left, right, up, down);
+            return String.format(java.util.Locale.US, "L%.1f R%.1f U%.1f D%.1f", left, right, up, down);
         }
     }
 
@@ -40,7 +44,7 @@ public class Calibrator {
     private double start;
     private final float[] sumYaw = new float[TARGETS.length], sumPitch = new float[TARGETS.length];
     private final int[] count = new int[TARGETS.length];
-    private boolean failed;
+    private float sumGazeX, sumGazeY; // at the center dot
 
     public void begin(double t) {
         index = 0;
@@ -48,7 +52,16 @@ public class Calibrator {
         java.util.Arrays.fill(sumYaw, 0);
         java.util.Arrays.fill(sumPitch, 0);
         java.util.Arrays.fill(count, 0);
-        failed = false;
+        sumGazeX = sumGazeY = 0;
+    }
+
+    /** The face was gone for a while: do the current dot again. */
+    public void restartDot(double t) {
+        if (!isRunning()) return;
+        start = t;
+        sumYaw[index] = sumPitch[index] = 0;
+        count[index] = 0;
+        if (index == 0) sumGazeX = sumGazeY = 0;
     }
 
     public boolean isRunning() {
@@ -66,22 +79,36 @@ public class Calibrator {
 
     /** 0..1 while waiting, then 1 while recording (for drawing the dot). */
     public float settleProgress(double t) {
-        return (float) Math.min(1.0, (t - start) / SETTLE);
+        return (float) Math.max(0.0, Math.min(1.0, (t - start) / SETTLE));
+    }
+
+    public void update(double t, float yaw, float pitch, boolean usable) {
+        update(t, yaw, pitch, 0f, 0f, usable);
     }
 
     /** Feed one frame. usable = false while blinking (head features are fine, but stay safe). */
-    public void update(double t, float yaw, float pitch, boolean usable) {
+    public void update(double t, float yaw, float pitch, float gazeX, float gazeY, boolean usable) {
         if (!isRunning()) return;
         double el = t - start;
         if (el >= SETTLE && usable) {
             sumYaw[index] += yaw;
             sumPitch[index] += pitch;
             count[index]++;
+            if (index == 0) {
+                sumGazeX += gazeX;
+                sumGazeY += gazeY;
+            }
         }
-        if (el >= SETTLE + COLLECT) {
+        if (el >= SETTLE + COLLECT + (count[index] < MIN_FRAMES ? EXTRA : 0)) {
             index++;
             start = t;
         }
+    }
+
+    /** Pose while pointing at the center dot: {yaw, pitch, gazeX, gazeY}. Only after result() != null. */
+    public float[] center() {
+        float n = Math.max(1, count[0]);
+        return new float[] {sumYaw[0] / n, sumPitch[0] / n, sumGazeX / n, sumGazeY / n};
     }
 
     /** The learned gains, or null if a dot got no data or the head barely moved. */
@@ -89,7 +116,7 @@ public class Calibrator {
         if (!isDone()) return null;
         float[] y = new float[TARGETS.length], p = new float[TARGETS.length];
         for (int i = 0; i < TARGETS.length; i++) {
-            if (count[i] < 5) return null;
+            if (count[i] < MIN_FRAMES) return null;
             y[i] = sumYaw[i] / count[i];
             p[i] = sumPitch[i] / count[i];
         }
