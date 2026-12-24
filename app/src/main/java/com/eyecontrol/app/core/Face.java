@@ -23,13 +23,14 @@ public final class Face {
      * between the outer eye corners, in units of that distance.
      * {yaw, pitch}. yaw grows when the head turns to the user's right, pitch
      * when the head tilts down. Uses no mouth or chin points, so opening the
-     * mouth doesn't move the cursor.
+     * mouth doesn't move the cursor. NaN when the landmarks make no sense
+     * (eye corners on top of each other): skip such a frame.
      */
     public static float[] head(float[] x, float[] y) {
         float ax = x[R_EYE_OUT], ay = y[R_EYE_OUT], bx = x[L_EYE_OUT], by = y[L_EYE_OUT];
         float dx = bx - ax, dy = by - ay;
         float d = (float) Math.hypot(dx, dy);
-        if (d < 1e-6f) return new float[] {0f, 0f};
+        if (!(d >= 1e-3f)) return new float[] {Float.NaN, Float.NaN};
         // unit vector along the eyes (handles a tilted head) and its perpendicular
         float ux = dx / d, uy = dy / d;
         // make ux point toward image right whatever the eye order

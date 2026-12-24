@@ -83,6 +83,16 @@ public class Controller {
     /** Map slightly past the screen so edges and corners are reached before the head's limit. */
     static final float REACH = 1.15f;
     static final int CENTER_FRAMES = 10;
+    /** The unsmoothed target may go this far (screen fraction) past an edge. */
+    static final float EDGE_MARGIN = 0.08f;
+    /** How far the nose tip sticks out in front of the outer eye corners, in eye-corner distances (typical face). */
+    static final float NOSE_DEPTH = 0.45f;
+    /**
+     * One Euro speed coefficient (per px/s). Small: with phone-camera landmark
+     * noise the measured speed of a resting head is already hundreds of px/s,
+     * and a bigger value would switch the smoothing off at rest.
+     */
+    static final double BETA = 0.001;
 
     public final Config config;
     public final BlinkDetector blink = new BlinkDetector();
@@ -92,27 +102,34 @@ public class Controller {
     private final Calibrator calibrator = new Calibrator();
     private DwellClicker dwell;
     private OneEuroFilter fx, fy;
-    private Stabilizer stabilizer;
+    private final Stabilizer stabilizer;
     private double appliedSmoothing = -1;
 
     private boolean paused;
     private int centerLeft = CENTER_FRAMES;
     private float[] sum = new float[4];
     private float yaw0, pitch0, gx0, gy0;
+    private float[] first = new float[4];
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
     private float[] lastBlinkScores = {0, 0};
+    private int lastW, lastH;
+    private float appliedSensitivity;
+    private Calibrator.Gains appliedGains;
 
     public Controller(Config config) {
         this.config = config;
+        stabilizer = new Stabilizer(config.deadZonePx);
+        appliedSensitivity = config.sensitivity;
+        appliedGains = config.gains;
         resetFilters();
     }
 
     private void resetFilters() {
         appliedSmoothing = config.smoothing;
-        fx = new OneEuroFilter(config.minCutoff(), 0.01);
-        fy = new OneEuroFilter(config.minCutoff(), 0.01);
-        stabilizer = new Stabilizer(config.deadZonePx);
+        fx = new OneEuroFilter(config.minCutoff(), BETA);
+        fy = new OneEuroFilter(config.minCutoff(), BETA);
+        stabilizer.reset(); // keeps the measured landmark noise
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
     }
 
@@ -145,6 +162,7 @@ public class Controller {
 
     /** Call when the camera sees no face this frame. */
     public Output noFace(int screenW, int screenH) {
+        checkScreen(screenW, screenH);
         Output o = new Output();
         o.hasFace = false;
         o.paused = paused;
@@ -162,11 +180,33 @@ public class Controller {
     public Output update(double t, float[] x, float[] y, Map<String, Float> blend, int screenW, int screenH) {
         Output o = new Output();
         o.hasFace = true;
+        checkScreen(screenW, screenH);
         if (curX < 0) {
             curX = outX = screenW / 2f;
             curY = outY = screenH / 2f;
         }
-        if (appliedSmoothing != config.smoothing) resetFilters();
+        if (appliedSmoothing != config.smoothing) {
+            // slider moved: change the filters' strength in place (a reset would jump)
+            appliedSmoothing = config.smoothing;
+            fx.setMinCutoff(config.minCutoff());
+            fy.setMinCutoff(config.minCutoff());
+        }
+        if (!sameGains(appliedGains, config.gains)) {
+            // new calibration: the pixel noise per axis changes unevenly, learn it again
+            appliedGains = config.gains;
+            appliedSensitivity = config.sensitivity;
+            stabilizer.clearNoise();
+        } else if (appliedSensitivity != config.sensitivity) {
+            // the noise in pixels grows and shrinks with the sensitivity
+            if (appliedSensitivity > 0 && config.sensitivity > 0) {
+                stabilizer.scaleNoise(config.sensitivity / appliedSensitivity);
+            } else {
+                stabilizer.clearNoise();
+            }
+            appliedSensitivity = config.sensitivity;
+        }
+        dwell.seconds = config.dwellSeconds;
+        dwell.radiusPx = config.dwellRadiusPx;
         blink.minBlink = config.blinkSeconds;
         blink.winks = config.winkLongPress;
         stabilizer.deadZonePx = config.deadZonePx;
@@ -177,13 +217,24 @@ public class Controller {
         float[] gaze = Face.gaze(x, y);
         float[] bs = Face.blinkScores(x, y, blend);
         lastBlinkScores = bs;
+        // a frame with broken landmarks (NaN, Infinity, collapsed eyes) must not reach the
+        // averages and filters: one NaN there would freeze the cursor for good
+        boolean headOk = finite(head[0]) && finite(head[1])
+                && (!config.useEyes || (finite(gaze[0]) && finite(gaze[1])));
 
         // 1. Centering: average a few frames of the neutral pose.
         if (centerLeft > 0) {
+            o.centering = true;
+            if (!headOk) return finish(o);
             sum[0] += head[0];
             sum[1] += head[1];
             sum[2] += gaze[0];
             sum[3] += gaze[1];
+            // learn the landmark noise while the head is still (only frame-to-frame changes
+            // count, so any fixed center will do: the first frame's)
+            if (centerLeft == CENTER_FRAMES) first = new float[] {head[0], head[1], gaze[0], gaze[1]};
+            float[] p = target(head, gaze, first[0], first[1], first[2], first[3], screenW, screenH);
+            stabilizer.observe(p[0], p[1]);
             if (--centerLeft == 0) {
                 yaw0 = sum[0] / CENTER_FRAMES;
                 pitch0 = sum[1] / CENTER_FRAMES;
@@ -201,7 +252,7 @@ public class Controller {
         // 2. Calibration: show dots, record head angles, no clicks.
         if (calibrator.isRunning()) {
             blink.update(t, bs[0], bs[1]); // keep learning the eyes
-            calibrator.update(t, head[0], head[1], !blink.frozen(t));
+            calibrator.update(t, head[0], head[1], headOk && !blink.frozen(t));
             if (calibrator.isRunning()) {
                 int i = calibrator.target();
                 o.calibIndex = i;
@@ -232,20 +283,10 @@ public class Controller {
         }
 
         // 4. Move the cursor (not while paused or while the eyes are closing).
-        if (!paused && !blink.frozen(t)) {
-            float u = head[0] - yaw0, v = head[1] - pitch0;
-            Calibrator.Gains g = config.gains;
-            float fxr = u * (g == null ? HEAD_GAIN_X : (u < 0 ? g.left : g.right));
-            float fyr = v * (g == null ? HEAD_GAIN_Y : (v < 0 ? g.up : g.down));
-            if (config.useEyes) {
-                fxr += (gaze[0] - gx0) * EYE_GAIN_X;
-                fyr += (gaze[1] - gy0) * EYE_GAIN_Y;
-            }
-            float tx = screenW / 2f + fxr * config.sensitivity * REACH * screenW;
-            float ty = screenH / 2f + fyr * config.sensitivity * REACH * screenH;
-            tx = clamp(tx, 0, screenW - 1); // pointing past the edge = at the edge
-            ty = clamp(ty, 0, screenH - 1);
-            float[] s = stabilizer.update(t, (float) fx.filter(t, tx), (float) fy.filter(t, ty));
+        float[] p = headOk ? target(head, gaze, yaw0, pitch0, gx0, gy0, screenW, screenH) : null;
+        if (!paused && !blink.frozen(t) && p != null && finite(p[0]) && finite(p[1])) {
+            float tx = p[0], ty = p[1];
+            float[] s = stabilizer.update(t, tx, ty, (float) fx.filter(t, tx), (float) fy.filter(t, ty));
             curX = edgeSnap(s[0], screenW - 1);
             curY = edgeSnap(s[1], screenH - 1);
             float[] m = snapper.apply(curX, curY, screenW, screenH);
@@ -274,6 +315,73 @@ public class Controller {
         return finish(o);
     }
 
+    /** Screen rotated (or resized): keep the cursor at the same place relative to the screen. */
+    private void checkScreen(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (lastW > 0 && (w != lastW || h != lastH)) {
+            float sx = w / (float) lastW, sy = h / (float) lastH;
+            if (curX >= 0) {
+                curX = clamp(curX * sx, 0, w - 1);
+                curY = clamp(curY * sy, 0, h - 1);
+                outX = clamp(outX * sx, 0, w - 1);
+                outY = clamp(outY * sy, 0, h - 1);
+            }
+            fx.scale(sx);
+            fy.scale(sy);
+            stabilizer.rescale(sx, sy);
+            dwell.reset();
+        }
+        lastW = w;
+        lastH = h;
+    }
+
+    /**
+     * Turning sideways shrinks the eye distance in the image (cos yaw) but not the
+     * nose's drop below the eyes, so the resting pitch grows with the turn: expect it.
+     * Without this the cursor sags down when it goes left or right.
+     */
+    private static float restPitch(float yaw, float y0, float p0) {
+        double tan = yaw / NOSE_DEPTH, tan0 = y0 / NOSE_DEPTH;
+        return p0 * (float) Math.sqrt((1 + tan * tan) / (1 + tan0 * tan0));
+    }
+
+    /**
+     * Face.head measures along the eye line to ignore head roll, but turning AND
+     * tilting the head also tilts the eye line in the image (by about -tan(yaw)
+     * * sin(pitch)), which is not a roll. Undo that part, so left/right reach doesn't
+     * depend on up/down (and the other way round).
+     */
+    private static float[] unwarp(float[] head, float y0, float p0) {
+        double tanA = head[0] / NOSE_DEPTH;
+        double sinB = Math.max(-1, Math.min(1, (head[1] - restPitch(head[0], y0, p0)) / NOSE_DEPTH));
+        double th = -tanA * sinB;
+        double c = Math.cos(th), sn = Math.sin(th);
+        return new float[] {(float) (head[0] * c - head[1] * sn), (float) (head[0] * sn + head[1] * c)};
+    }
+
+    /** Where the head (and eyes) point on the screen, before smoothing. */
+    private float[] target(float[] head, float[] gaze, float y0, float p0, float g0x, float g0y, int screenW, int screenH) {
+        float[] hc = unwarp(head, y0, p0);
+        float u = hc[0] - y0, v = hc[1] - restPitch(hc[0], y0, p0);
+        Calibrator.Gains g = config.gains;
+        float fxr = u * (g == null ? HEAD_GAIN_X : (u < 0 ? g.left : g.right));
+        float fyr = v * (g == null ? HEAD_GAIN_Y : (v < 0 ? g.up : g.down));
+        if (config.useEyes) {
+            fxr += (gaze[0] - g0x) * EYE_GAIN_X;
+            fyr += (gaze[1] - g0y) * EYE_GAIN_Y;
+        }
+        float tx = screenW / 2f + fxr * config.sensitivity * REACH * screenW;
+        float ty = screenH / 2f + fyr * config.sensitivity * REACH * screenH;
+        // Pointing past the edge = at the edge, but keep a little room outside: noise
+        // clamped right at the edge would average to a point inside it.
+        float mx = EDGE_MARGIN * screenW, my = EDGE_MARGIN * screenH;
+        stabilizer.minX = -mx;
+        stabilizer.maxX = screenW - 1 + mx;
+        stabilizer.minY = -my;
+        stabilizer.maxY = screenH - 1 + my;
+        return new float[] {clamp(tx, -mx, screenW - 1 + mx), clamp(ty, -my, screenH - 1 + my)};
+    }
+
     private Output finish(Output o) {
         o.x = outX;
         o.y = outY;
@@ -287,6 +395,15 @@ public class Controller {
         if (v < m) return 0;
         if (v > max - m) return max;
         return clamp(v, 0, max);
+    }
+
+    private static boolean sameGains(Calibrator.Gains a, Calibrator.Gains b) {
+        if (a == null || b == null) return a == b;
+        return a.left == b.left && a.right == b.right && a.up == b.up && a.down == b.down;
+    }
+
+    private static boolean finite(float v) {
+        return !Float.isNaN(v) && !Float.isInfinite(v);
     }
 
     private static float clamp(float v, float lo, float hi) {

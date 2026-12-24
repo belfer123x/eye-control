@@ -5,7 +5,8 @@ package com.eyecontrol.app.core;
  * lags little when it moves fast. Standard choice for pointer jitter.
  */
 public class OneEuroFilter {
-    private final double minCutoff, beta, dCutoff;
+    private final double beta, dCutoff;
+    private double minCutoff;
     private boolean started;
     private double xPrev, dxPrev, tPrev;
 
@@ -22,6 +23,17 @@ public class OneEuroFilter {
     private static double alpha(double cutoff, double dt) {
         double tau = 1.0 / (2 * Math.PI * cutoff);
         return 1.0 / (1.0 + tau / dt);
+    }
+
+    /** Change the smoothing strength without losing the current position. */
+    public void setMinCutoff(double minCutoff) {
+        this.minCutoff = minCutoff;
+    }
+
+    /** The value's unit changed (e.g. the screen was resized): scale the state. */
+    public void scale(double f) {
+        xPrev *= f;
+        dxPrev *= f;
     }
 
     /** t in seconds. */
