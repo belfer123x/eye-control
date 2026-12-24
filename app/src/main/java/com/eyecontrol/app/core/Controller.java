@@ -203,7 +203,7 @@ public class Controller {
     /** False for a frame that would poison the filters (missing or NaN landmarks). */
     private static boolean usable(double t, float[] x, float[] y) {
         return !Double.isNaN(t) && !Double.isInfinite(t) && x != null && y != null
-                && x.length > Face.L_IRIS && y.length > Face.L_IRIS;
+                && x.length > Face.L_IRIS && y.length > Face.L_IRIS && Face.usable(x, y);
     }
 
     private static boolean finite(float[] v) {
