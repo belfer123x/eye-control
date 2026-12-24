@@ -102,6 +102,9 @@ public class Controller {
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
     private float[] lastBlinkScores = {0, 0};
+    /** jawOpen above this while the eyes are closed = yawn. */
+    static final float YAWN_JAW = 0.6f;
+    private boolean yawning;
 
     public Controller(Config config) {
         this.config = config;
@@ -222,7 +225,13 @@ public class Controller {
         }
 
         // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
-        for (BlinkDetector.Event e : blink.update(t, bs[0], bs[1])) {
+        //    Eyes closed with the mouth wide open is a yawn: no click, no pause.
+        float jaw = Face.blend(blend, "jawOpen");
+        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
+        List<BlinkDetector.Event> events = blink.update(t, bs[0], bs[1]);
+        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
+        for (BlinkDetector.Event e : events) {
+            if (yawning) continue;
             if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
                 paused = !paused;
                 o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
@@ -256,9 +265,12 @@ public class Controller {
             }
         }
 
-        // 5. Face gestures -> scroll.
-        if (!paused && config.faceScroll) {
-            if (mouth.update(t, Face.blend(blend, "jawOpen"))) {
+        if (!blink.closing()) yawning = false;
+
+        // 5. Face gestures -> scroll. Not while the eyes are closed (a click blink,
+        //    a pause, a yawn): those often move the jaw or brows too.
+        if (!paused && config.faceScroll && !blink.closing()) {
+            if (mouth.update(t, jaw)) {
                 o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
             }
             float browUp = Math.max(Face.blend(blend, "browInnerUp"),
@@ -266,6 +278,10 @@ public class Controller {
             if (brows.update(t, browUp)) {
                 o.actions.add(new Action(ActionType.SCROLL_UP, outX, outY));
             }
+        } else {
+            // start over afterwards: a hold must be fresh, not one that began before
+            mouth.reset();
+            brows.reset();
         }
 
         float blinkP = blink.clickProgress(t);
