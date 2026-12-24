@@ -385,8 +385,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     public void recenter() {
         if (running && controller != null) {
-            controller.requestCenter();
-            status("מתמרכז: הסתכלו ישר על מרכז המסך");
+            controller.requestCenter(); // ignored during a calibration, which ends with centering
+            status(controller.isCalibrating() ? CALIBRATING : "מתמרכז: הסתכלו ישר על מרכז המסך");
         }
     }
 
