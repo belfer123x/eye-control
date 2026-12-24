@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.ActionMenu;
 import com.eyecontrol.app.core.Controller;
+import com.eyecontrol.app.core.RiskyTap;
 import com.eyecontrol.app.core.ScrollPlan;
 
 import java.util.ArrayList;
@@ -479,6 +480,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         hideTarget();
         hideKeyboard();
         hideMenu();
+        cancelRisky();
         if (cursor != null) {
             try {
                 wm.removeView(cursor);
@@ -681,14 +683,18 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void perform(Controller.Action a, int[] screen) {
+        boolean press = a.type == Controller.ActionType.TAP || a.type == Controller.ActionType.LONG_PRESS;
+        if (!press || menu.isOpen() || menu.covers(a.x, a.y)) cancelRisky();
         if (menuTook(a, screen)) return;
         if (keyboardTook(a)) return;
         switch (a.type) {
             case TAP:
+                if (riskyTook(a.x, a.y, 60)) break; // sent from there, after a look at the button
                 gesture(a.x, a.y, a.x, a.y, 60);
                 flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
             case LONG_PRESS:
+                if (riskyTook(a.x, a.y, 800)) break; // most buttons also react when a long press ends
                 gesture(a.x, a.y, a.x, a.y, 800);
                 flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
@@ -748,6 +754,98 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             Log.w(TAG, "cannot look for the keyboard", e);
         }
         return ScrollPlan.NO_KEYBOARD;
+    }
+
+    // ---- risky taps
+
+    private static final long RISKY_READ_MS = 300; // the button's text did not come by then: a normal tap
+
+    private final RiskyTap risky = new RiskyTap();
+    private RiskyMark riskyMark;
+
+    /** Runs the time out on the red ring, and takes it away at the end. */
+    private final Runnable riskyTick = new Runnable() {
+        @Override
+        public void run() {
+            if (riskyMark == null) return;
+            double t = SystemClock.uptimeMillis() / 1000.0;
+            if (!risky.isWaiting(t)) {
+                cancelRisky();
+                status(stateText());
+                return;
+            }
+            riskyMark.setLeft(risky.left(t));
+            main.postDelayed(this, 100);
+        }
+    };
+
+    /**
+     * Looks what is under the tap, on the background thread so a slow app can't freeze the cursor.
+     * Returns false if the check is off: perform() then sends the tap as always.
+     */
+    private boolean riskyTook(float x, float y, long pressMs) {
+        if (scanHandler == null || !Prefs.flag(Prefs.sp(this), "confirm_risky", true)) {
+            cancelRisky();
+            return false;
+        }
+        boolean[] done = {false}; // main thread only
+        int id = session;
+        Runnable tooSlow = () -> riskyAnswer(done, id, x, y, pressMs, null);
+        boolean posted = scanHandler.post(() -> {
+            String label = ButtonScanner.labelAt(this, x, y);
+            main.post(() -> riskyAnswer(done, id, x, y, pressMs, label));
+        });
+        if (!posted) return false;
+        main.postDelayed(tooSlow, RISKY_READ_MS);
+        return true;
+    }
+
+    /** Sends the tap, or holds it and asks for a second one. The label stays on the phone: never log it. */
+    private void riskyAnswer(boolean[] done, int id, float x, float y, long pressMs, String label) {
+        if (done[0] || !running || id != session) return;
+        done[0] = true;
+        risky.radiusPx = 40 * getResources().getDisplayMetrics().density;
+        if (risky.hold(SystemClock.uptimeMillis() / 1000.0, x, y, label)) {
+            showRisky(x, y);
+            status("כפתור רגיש: כדי לאשר, ללחוץ עליו שוב תוך 4 שניות");
+            return;
+        }
+        boolean asked = riskyMark != null;
+        cancelRisky();
+        gesture(x, y, x, y, pressMs);
+        flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
+        if (asked) status(stateText());
+    }
+
+    private void showRisky(float x, float y) {
+        hideRisky();
+        int[] s = screenSize();
+        riskyMark = new RiskyMark(this, x, y);
+        WindowManager.LayoutParams p = overlayParams(0);
+        p.width = s[0];
+        p.height = s[1];
+        try {
+            wm.addView(riskyMark, p);
+        } catch (RuntimeException e) { // the tap is still held, only without the ring
+            Log.w(TAG, "cannot draw the confirm ring", e);
+        }
+        main.post(riskyTick);
+    }
+
+    private void hideRisky() {
+        main.removeCallbacks(riskyTick);
+        if (riskyMark != null) {
+            try {
+                wm.removeView(riskyMark);
+            } catch (Exception ignored) {
+            }
+        }
+        riskyMark = null;
+    }
+
+    private void cancelRisky() {
+        risky.cancel();
+        hideRisky();
     }
 
     // ---- action menu

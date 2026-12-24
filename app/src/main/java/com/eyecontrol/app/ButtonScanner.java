@@ -204,6 +204,91 @@ class ButtonScanner {
         }
     }
 
+    // ------------------------------------------------------------ the text under a tap (background thread)
+
+    private static final int MAX_LABEL_NODES = 600; // on the way to the button
+    private static final int MAX_TEXT_NODES = 40;   // inside the button
+    private static final long MAX_LABEL_MS = 150;
+
+    /**
+     * The text of the button at this point, one line for each text in it; null if it can't be read.
+     * Only for a check on the phone: never log or save it.
+     */
+    static String labelAt(AccessibilityService service, float x, float y) {
+        int px = Math.round(x), py = Math.round(y);
+        long endMs = SystemClock.uptimeMillis() + MAX_LABEL_MS;
+        try {
+            List<AccessibilityWindowInfo> windows = new ArrayList<>(service.getWindows());
+            windows.removeIf(w -> w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY);
+            Collections.sort(windows, (a, b) -> Integer.compare(b.getLayer(), a.getLayer()));
+            for (AccessibilityWindowInfo w : windows) {
+                if (takesTouch(w, px, py)) return labelIn(w.getRoot(), px, py, endMs);
+            }
+        } catch (Exception ignored) {
+            // windows can vanish while we look
+        }
+        return null;
+    }
+
+    private static boolean takesTouch(AccessibilityWindowInfo w, int x, int y) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            Region region = new Region();
+            w.getRegionInScreen(region);
+            return region.contains(x, y);
+        }
+        Rect r = new Rect();
+        w.getBoundsInScreen(r);
+        return r.contains(x, y);
+    }
+
+    /** The smallest clickable thing at the point; if nothing says it's clickable (web pages), the smallest thing with text. */
+    private static String labelIn(AccessibilityNodeInfo root, int x, int y, long endMs) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        if (root != null) queue.add(root);
+        AccessibilityNodeInfo button = null, words = null;
+        long buttonArea = Long.MAX_VALUE, wordsArea = Long.MAX_VALUE;
+        Rect r = new Rect();
+        for (int left = MAX_LABEL_NODES; left > 0 && !queue.isEmpty() && SystemClock.uptimeMillis() < endMs; left--) {
+            AccessibilityNodeInfo n = queue.poll();
+            n.getBoundsInScreen(r);
+            if (!n.isVisibleToUser() || !r.contains(x, y)) continue;
+            long area = (long) r.width() * r.height();
+            if ((n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable()) && area <= buttonArea) {
+                button = n;
+                buttonArea = area;
+            }
+            if ((n.getText() != null || n.getContentDescription() != null) && area <= wordsArea) {
+                words = n;
+                wordsArea = area;
+            }
+            for (int i = 0; i < n.getChildCount() && SystemClock.uptimeMillis() < endMs; i++) {
+                AccessibilityNodeInfo c = n.getChild(i);
+                if (c != null) queue.add(c);
+            }
+        }
+        AccessibilityNodeInfo found = button != null ? button : words;
+        if (found == null || found.isEditable()) return null; // what the user typed is not a button
+        return textOf(found, endMs);
+    }
+
+    /** Its own text and the texts inside it, but not of other buttons inside it. */
+    private static String textOf(AccessibilityNodeInfo button, long endMs) {
+        StringBuilder out = new StringBuilder();
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(button);
+        for (int left = MAX_TEXT_NODES; left > 0 && !queue.isEmpty(); left--) {
+            AccessibilityNodeInfo n = queue.poll();
+            if (n.isPassword() || (n != button && (n.isClickable() || n.isEditable()))) continue;
+            if (n.getText() != null) out.append(n.getText()).append('\n');
+            if (n.getContentDescription() != null) out.append(n.getContentDescription()).append('\n');
+            for (int i = 0; i < n.getChildCount() && SystemClock.uptimeMillis() < endMs; i++) {
+                AccessibilityNodeInfo c = n.getChild(i);
+                if (c != null) queue.add(c);
+            }
+        }
+        return out.toString();
+    }
+
     @SuppressWarnings("deprecation")
     private static void recycle(AccessibilityNodeInfo n) {
         if (Build.VERSION.SDK_INT < 33) n.recycle(); // does nothing from 33 on
