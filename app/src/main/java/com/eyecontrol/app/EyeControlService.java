@@ -400,6 +400,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
+        // Android animates every move of a window by default, so the cursor would trail behind the head.
+        if (Build.VERSION.SDK_INT >= 34) p.setCanPlayMoveAnimation(false);
         return p;
     }
 
