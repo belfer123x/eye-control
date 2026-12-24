@@ -113,6 +113,10 @@ public class Controller {
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
     private float[] lastBlinkScores = {0, 0};
+    /** Mouth open longer than this = that is how it rests, not a yawn. */
+    static final double YAWN_MAX = 8.0;
+    private double jawFrom = Double.NaN;
+    private boolean yawn; // the mouth opened during this blink
 
     public Controller(Config config) {
         this.config = config;
@@ -300,6 +304,14 @@ public class Controller {
             return finish(o);
         }
 
+        // A yawn shuts the eyes too. A mouth that always rests open is not a yawn.
+        float jaw = Face.blend(blend, "jawOpen");
+        if (jaw < 0.45f) jawFrom = Double.NaN;
+        else if (Double.isNaN(jawFrom)) jawFrom = t;
+        boolean eyesBusy = blink.frozen(t);
+        if (!eyesBusy) yawn = false;
+        if (t - jawFrom < YAWN_MAX) yawn = true;
+
         // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
         for (BlinkDetector.Event e : blink.update(t, bs[0], bs[1])) {
             if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
@@ -307,7 +319,7 @@ public class Controller {
                 resetFilters();
                 restartGestures();
                 o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
-            } else if (!paused && config.blinkClicks) {
+            } else if (!paused && config.blinkClicks && !yawn) {
                 o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
                 dwell.clicked(curX, curY);
             }
@@ -342,7 +354,8 @@ public class Controller {
 
         // 5. Face gestures -> scroll.
         if (!paused && config.faceScroll) {
-            if (mouth.update(t, Face.blend(blend, "jawOpen"))) {
+            if (blink.frozen(t) && blink.clickProgress(t) >= 0.5f) mouth.reset(); // yawn: close the mouth first
+            else if (mouth.update(t, jaw)) {
                 o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
                 dwell.clicked(curX, curY); // something else is under the cursor now
             }
