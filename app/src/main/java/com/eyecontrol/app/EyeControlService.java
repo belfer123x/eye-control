@@ -323,6 +323,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             Log.w(TAG, "tracker stop failed", e);
         }
         lifecycle.setCurrentState(Lifecycle.State.CREATED); // also keeps a camera that arrives late closed
+        if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f); // red until there is a picture again
     }
 
     /**
@@ -357,7 +358,6 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (now - lastFrameMs < (cameraTries == 0 ? STALL_MS : STALL_RETRY_MS)) return;
         // Another app may be using the camera. Never give up here: without hands nobody can press start again.
         cameraTries++;
-        if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
         noFaceShown = true;
         status(stateText());
         stopTracker();
