@@ -1,0 +1,295 @@
+package com.eyecontrol.app.core;
+
+import static com.eyecontrol.app.core.CoreTest.FPS;
+import static com.eyecontrol.app.core.CoreTest.H;
+import static com.eyecontrol.app.core.CoreTest.W;
+import static com.eyecontrol.app.core.CoreTest.blinks;
+import static com.eyecontrol.app.core.CoreTest.eyes;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import com.eyecontrol.app.core.CoreTest.Sim;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.Test;
+
+/**
+ * What goes wrong with real people and real phones: the camera loses the face, heads take
+ * time to turn, lids stay low after a blink, the screen rotates.
+ */
+public class RealUseTest {
+    static final Map<String, Float> OPEN = eyes(0.05f), SHUT = eyes(0.9f);
+
+    static long count(Sim s, Controller.ActionType type) {
+        return s.types().stream().filter(a -> a == type).count();
+    }
+
+    /** Head turns from one pose to another over `seconds`, like a person does. */
+    static void turn(Sim s, double seconds, double yaw1, double pitch1, double yaw2, double pitch2) {
+        int n = (int) Math.round(seconds * FPS);
+        for (int i = 1; i <= n; i++) {
+            double k = (double) i / n;
+            s.run(1 / FPS, yaw1 + k * (yaw2 - yaw1), pitch1 + k * (pitch2 - pitch1), OPEN);
+        }
+    }
+
+    static Sim started(Controller.Config cfg) {
+        Sim s = new Sim(cfg);
+        s.run(1.2, 0, 0, OPEN);
+        return s;
+    }
+
+    // ---------------------------------------------------------------- the camera loses the face
+
+    @Test
+    public void losingTheFaceMidBlinkDoesNotTap() {
+        Sim s = started(new Controller.Config());
+        s.run(0.1, 0, 0, SHUT);
+        s.t += 1.0; // no face for a second: we don't know what the eyes did
+        s.run(0.5, 0, 0, OPEN);
+        assertEquals(s.types().toString(), 0, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void losingTheFaceMidBlinkDoesNotPause() {
+        Sim s = started(new Controller.Config());
+        s.run(0.1, 0, 0, SHUT);
+        s.t += 3.0;
+        s.run(0.1, 0, 0, SHUT);
+        s.run(0.5, 0, 0, OPEN);
+        assertFalse(s.types().toString(), s.c.isPaused());
+    }
+
+    @Test
+    public void aFewDroppedFramesDoNotBreakAClick() {
+        Sim s = started(new Controller.Config());
+        s.run(0.3, 0, 0, SHUT);
+        s.t += 0.2;
+        s.run(0.2, 0, 0, SHUT);
+        s.run(0.5, 0, 0, OPEN);
+        assertEquals(1, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void losingTheFaceDoesNotFinishADwell() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = started(cfg);
+        s.run(0.6, 6, 0, OPEN);
+        long before = count(s, Controller.ActionType.TAP);
+        s.t += 5;
+        s.run(0.2, 6, 0, OPEN);
+        assertEquals(before, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void losingTheFaceDuringCalibrationWaitsForIt() {
+        Sim s = started(new Controller.Config());
+        s.c.startCalibration(s.t);
+        double[][] pose = {{0, 0}, {-8, 0}, {8, 0}, {0, -6}, {0, 6}};
+        boolean lost = false;
+        for (int guard = 0; s.c.isCalibrating() && guard < 1000; guard++) {
+            int i = Math.max(0, s.last.calibIndex);
+            if (i == 2 && !lost) {
+                lost = true;
+                s.t += 4; // looked away in the middle
+            }
+            s.run(1 / FPS, pose[i][0], pose[i][1], OPEN);
+        }
+        assertEquals(s.types().toString(), 1, count(s, Controller.ActionType.CALIBRATED));
+    }
+
+    // ---------------------------------------------------------------- blinks
+
+    @Test
+    public void blinkWhileLookingDownDoesNotPauseOrFreeze() {
+        // people blink as they look down: the lids open again only halfway
+        BlinkDetector d = new BlinkDetector();
+        List<BlinkDetector.Event> ev = blinks(d, new double[][] {
+            {2, .05, .05}, {.12, .95, .95}, {2, .05, .05}, {.12, .95, .95}, {10, .40, .40}});
+        assertTrue("one quick blink is never an event: " + ev, ev.isEmpty());
+        assertFalse("cursor is not stuck", d.frozen(14.2));
+    }
+
+    @Test
+    public void slowlyOpeningLidsDoNotTurnABlinkIntoAClick() {
+        List<BlinkDetector.Event> ev = blinks(new BlinkDetector(), new double[][] {
+            {1, .05, .05}, {.22, .9, .9}, {.19, .40, .40}, {1, .05, .05}});
+        assertTrue("shut only 0.22 s: " + ev, ev.isEmpty());
+    }
+
+    @Test
+    public void quickBlinkAfterAWinkIsNotAClick() {
+        BlinkDetector d = new BlinkDetector();
+        List<BlinkDetector.Event> ev = blinks(d, new double[][] {
+            {1, .05, .05}, {1.0, .9, .05}, {.12, .9, .9}, {1, .05, .05}});
+        assertTrue("both eyes were shut only 0.12 s: " + ev, ev.isEmpty());
+    }
+
+    @Test
+    public void oneEyeThatStaysShutDoesNotKillTheCursor() {
+        // an eye that doesn't open, or that hair or glasses hide
+        Map<String, Float> m = new HashMap<>();
+        m.put("eyeBlinkRight", 0.8f);
+        m.put("eyeBlinkLeft", 0.05f);
+        Sim s = new Sim(new Controller.Config());
+        s.run(6, 0, 0, m);
+        s.run(2, 6, 0, m);
+        assertTrue("cursor follows the head: " + s.last.x, s.last.x > W * 0.7);
+        assertEquals(0, count(s, Controller.ActionType.TAP));
+        Map<String, Float> shut = new HashMap<>(m);
+        shut.put("eyeBlinkLeft", 0.9f);
+        s.run(0.6, 6, 0, shut); // and the working eye can still click
+        s.run(1, 6, 0, m);
+        assertEquals(1, count(s, Controller.ActionType.TAP));
+    }
+
+    // ---------------------------------------------------------------- dwell
+
+    @Test
+    public void blinkAndDwellTogetherTapOnce() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = started(cfg);
+        turn(s, 0.4, 0, 0, 6, 0);
+        long before = count(s, Controller.ActionType.TAP);
+        s.run(0.5, 6, 0, OPEN);
+        s.run(0.6, 6, 0, SHUT);
+        s.run(2.0, 6, 0, OPEN);
+        assertEquals("one button, one tap", before + 1, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void resumingDoesNotDwellTap() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = started(cfg);
+        turn(s, 0.4, 0, 0, 6, 0);
+        s.run(0.4, 6, 0, OPEN);
+        s.run(2, 6, 0, SHUT); // pause
+        s.run(5, 6, 0, OPEN);
+        s.run(2, 6, 0, SHUT); // resume
+        long before = count(s, Controller.ActionType.TAP);
+        s.run(3, 6, 0, OPEN);
+        assertFalse(s.c.isPaused());
+        assertEquals("nobody aimed at anything yet", before, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void startingDoesNotDwellTapTheMiddle() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = new Sim(cfg);
+        s.run(5, 0, 0, OPEN); // just looking at the middle, as asked
+        assertEquals(0, count(s, Controller.ActionType.TAP));
+    }
+
+    // ---------------------------------------------------------------- centering takes a moment
+
+    @Test
+    public void calibrationKeepsTheRightCenter() {
+        Sim s = started(new Controller.Config());
+        s.c.startCalibration(s.t);
+        double[][] pose = {{0, 0}, {-8, 0}, {8, 0}, {0, -6}, {0, 6}};
+        for (int guard = 0; s.c.isCalibrating() && guard < 1000; guard++) {
+            int i = Math.max(0, s.last.calibIndex);
+            s.run(1 / FPS, pose[i][0], pose[i][1], OPEN);
+        }
+        s.run(0.4, 0, 6, OPEN);      // still at the last dot until the user notices it is over
+        turn(s, 0.4, 0, 6, 0, 0);
+        s.run(2, 0, 0, OPEN);
+        assertEquals("looking at the middle = middle", H / 2f, s.last.y, H * 0.05f);
+        assertEquals(W / 2f, s.last.x, W * 0.05f);
+    }
+
+    @Test
+    public void recenterGivesTimeToLookAtTheMiddle() {
+        // the head points at the "recenter" button when it is pressed, not at the middle
+        Sim s = started(new Controller.Config());
+        s.run(1, 0, 4, OPEN);
+        s.c.requestCenter();
+        s.run(0.2, 0, 4, OPEN);
+        turn(s, 0.3, 0, 4, 0, 0);
+        s.run(2, 0, 0, OPEN);
+        assertEquals(H / 2f, s.last.y, H * 0.05f);
+    }
+
+    @Test
+    public void recenterDuringABlinkDoesNotTapTheMiddle() {
+        Sim s = started(new Controller.Config());
+        s.run(0.1, 0, 0, SHUT);
+        s.c.requestCenter();
+        s.run(0.05, 0, 0, SHUT);
+        s.run(2, 0, 0, OPEN);
+        assertEquals(s.types().toString(), 0, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void rotatingTheScreenRecenters() {
+        // the camera moves to the side of the screen, so the old "straight ahead" is wrong
+        Sim s = started(new Controller.Config());
+        s.run(1, 7, 0, OPEN);
+        for (int i = 0; i < 60; i++) {
+            SyntheticFace f = SyntheticFace.head(7, 0);
+            s.last = s.c.update(s.t, f.x, f.y, OPEN, H, W); // landscape
+            s.t += 1 / FPS;
+            assertTrue("on screen", s.last.x < H && s.last.y < W);
+        }
+        assertEquals(H / 2f, s.last.x, 30);
+        assertEquals(W / 2f, s.last.y, 30);
+    }
+
+    // ---------------------------------------------------------------- magnet
+
+    @Test
+    public void magnetPrefersTheButtonInsideARow() {
+        // a list row that is clickable, with a small "more" button in it
+        Snapper s = new Snapper();
+        float[] row = {0, 1000, 1080, 1200}, more = {960, 1010, 1060, 1070};
+        s.setTargets(new ArrayList<>(List.of(row, more)));
+        s.apply(500, 1100, W, H); // coming from the row
+        float[] p = s.apply(1000, 1030, W, H);
+        assertTrue("toward the button (1040), not the middle of the row (1100): " + p[1], p[1] < 1045);
+    }
+
+    @Test
+    public void magnetLetsYouReachTheNextSmallKey() {
+        // keys side by side, like a keyboard, at 3x density
+        Snapper s = new Snapper();
+        s.radiusPx = 144;
+        List<float[]> keys = new ArrayList<>();
+        for (int i = 0; i < 6; i++) keys.add(new float[] {100 + i * 80, 1500, 180 + i * 80, 1600});
+        s.setTargets(keys);
+        for (int i = 0; i < 6; i++) {
+            float center = 140 + i * 80;
+            float[] p = s.apply(center, 1550, W, H);
+            assertEquals("pointing at the middle of key " + i, center, p[0], 1f);
+        }
+    }
+
+    // ---------------------------------------------------------------- slow phone
+
+    @Test
+    public void worksAtTenFramesPerSecond() {
+        Controller c = new Controller(new Controller.Config());
+        List<Controller.Action> actions = new ArrayList<>();
+        double t = 0;
+        double[][] steps = {{3, 0, .05}, {2, 6, .05}, {.6, 6, .9}, {1, 6, .05}}; // seconds, yaw, eyes
+        Controller.Output o = null;
+        for (double[] st : steps) {
+            for (int i = 0; i < Math.round(st[0] * 10); i++) {
+                SyntheticFace f = SyntheticFace.head(st[1], 0);
+                o = c.update(t, f.x, f.y, eyes((float) st[2]), W, H);
+                actions.addAll(o.actions);
+                t += 0.1;
+            }
+        }
+        assertTrue(o.x > W * 0.75);
+        assertEquals(1, actions.stream().filter(a -> a.type == Controller.ActionType.TAP).count());
+    }
+}

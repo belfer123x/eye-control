@@ -82,6 +82,30 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private int cursorSize, targetSize;
     private boolean running;
     private long lastFaceMs, lastLiveMs;
+    private boolean faceLost; // the status says there is no face
+    private String lastStatus = "מוכן";
+    private int rotation;
+
+    // The camera doesn't turn with the screen, so after a rotation "up" and "straight ahead" change.
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int id) {
+        }
+
+        @Override
+        public void onDisplayRemoved(int id) {
+        }
+
+        @Override
+        public void onDisplayChanged(int id) {
+            if (id != Display.DEFAULT_DISPLAY || !running) return;
+            int r = display().getRotation();
+            if (r == rotation) return;
+            rotation = r;
+            if (tracker != null) tracker.setRotation(r);
+            recenter();
+        }
+    };
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -114,7 +138,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public static void setStatusListener(StatusListener l) {
         statusListener = l;
         EyeControlService s = instance;
-        if (s != null) s.status(s.running ? "פועל" : "מוכן");
+        if (s != null) s.status(s.lastStatus);
     }
 
     public boolean isRunning() {
@@ -180,24 +204,43 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך לאשר מצלמה קודם");
             return;
         }
+        try {
+            startAsForeground();
+        } catch (RuntimeException e) { // Android refuses the camera when the app is not on screen
+            status("שגיאה: אנדרואיד לא אישר להפעיל. לפתוח את האפליקציה ולנסות שוב (" + e.getMessage() + ")");
+            return;
+        }
         Prefs.load(this, config);
         controller = new Controller(config);
-        startAsForeground();
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
-        tracker = new FaceTracker(this, this, this);
-        tracker.start();
         running = true;
+        faceLost = false;
         lastFaceMs = SystemClock.uptimeMillis();
+        rotation = display().getRotation();
+        DisplayManager dm = getSystemService(DisplayManager.class);
+        dm.registerDisplayListener(displayListener, main);
+        tracker = createTracker(rotation);
+        tracker.start();
         main.post(periodicScan);
-        status(Prefs.hasGains(this) ? "פועל: הסתכלו ישר על מרכז המסך"
-                : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת");
+        status("פועל: הסתכלו ישר על מרכז המסך");
+    }
+
+    /** Tests replace the camera here. */
+    FaceTracker createTracker(int rotation) {
+        return new FaceTracker(this, this, this, rotation);
+    }
+
+    private String runningText() {
+        if (controller.isPaused()) return "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
+        return Prefs.hasGains(this) ? "פועל" : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת";
     }
 
     public void stopControl() {
         if (!running) return;
         running = false;
         main.removeCallbacks(periodicScan);
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (tracker != null) tracker.stop();
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
@@ -216,10 +259,12 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     public void recenter() {
-        if (controller != null) {
-            controller.requestCenter();
-            status("מתמרכז: הסתכלו ישר על מרכז המסך");
+        if (!running || controller == null) {
+            status("צריך ללחוץ התחלה קודם");
+            return;
         }
+        controller.requestCenter();
+        status("מתמרכז: הסתכלו ישר על מרכז המסך");
     }
 
     /** 5-dot calibration of the head range. */
@@ -334,10 +379,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** Full screen size in pixels for the current rotation (same coordinates as gestures). */
     @SuppressWarnings("deprecation")
     private int[] screenSize() {
-        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
-        d.getRealSize(p);
+        display().getRealSize(p);
         return new int[] {p.x, p.y};
+    }
+
+    private Display display() {
+        return getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
     }
 
     // ------------------------------------------------------------ buttons for the magnet
@@ -404,18 +452,28 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         main.post(() -> {
             if (!running || controller == null) return;
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
-            if (SystemClock.uptimeMillis() - lastFaceMs > 1500) status("לא רואה פנים");
+            if (!faceLost && SystemClock.uptimeMillis() - lastFaceMs > 1500) {
+                faceLost = true;
+                status("לא רואה פנים");
+            }
         });
     }
 
     @Override
-    public void onError(String message) {
-        main.post(() -> status("שגיאה: " + message));
+    public void onError(String message, boolean fatal) {
+        main.post(() -> {
+            if (fatal) stopControl(); // don't leave a dead cursor on the screen
+            status("שגיאה: " + message);
+        });
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
         lastFaceMs = SystemClock.uptimeMillis();
+        if (faceLost) {
+            faceLost = false;
+            status(runningText());
+        }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
         moveCursor(o.x, o.y);
@@ -454,19 +512,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case SCROLL_UP:
                 gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
                 break;
-            case PAUSED:
-                status("בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך");
-                break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
-                status("הכיול נשמר. עכשיו הסתכלו ישר על מרכז המסך");
+                status("הכיול נשמר. פועל");
                 break;
             case CALIBRATION_FAILED:
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
+            case PAUSED:
             case RESUMED:
             case CENTERED:
-                status("פועל");
+                status(runningText());
                 break;
         }
     }
@@ -482,6 +538,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void status(String text) {
+        lastStatus = text;
         StatusListener l = statusListener;
         if (l != null) l.onStatus(text, running);
     }

@@ -8,13 +8,17 @@ import java.util.Map;
  *
  * Coordinates are in pixels of a MIRRORED (selfie) image, so "right" in the
  * image is the user's right.
+ *
+ * MediaPipe doesn't know the image is mirrored: what it calls the "right" eye
+ * (points 33.., eyeBlinkRight) is always the one on the image's left, which here
+ * is the user's LEFT eye. So left and right are swapped below, on purpose.
  */
 public final class Face {
     private Face() {}
 
     // MediaPipe Face Mesh indices. "R"/"L" = the person's own right/left.
-    public static final int R_EYE_OUT = 33, R_EYE_IN = 133, R_EYE_UP = 159, R_EYE_DOWN = 145, R_IRIS = 468;
-    public static final int L_EYE_OUT = 263, L_EYE_IN = 362, L_EYE_UP = 386, L_EYE_DOWN = 374, L_IRIS = 473;
+    public static final int R_EYE_OUT = 263, R_EYE_IN = 362, R_EYE_UP = 386, R_EYE_DOWN = 374, R_IRIS = 473;
+    public static final int L_EYE_OUT = 33, L_EYE_IN = 133, L_EYE_UP = 159, L_EYE_DOWN = 145, L_IRIS = 468;
     public static final int NOSE_TIP = 1;
     public static final int NUM_LANDMARKS = 478;
 
@@ -71,7 +75,7 @@ public final class Face {
      */
     public static float[] blinkScores(float[] x, float[] y, Map<String, Float> blend) {
         if (blend != null && blend.containsKey("eyeBlinkRight") && blend.containsKey("eyeBlinkLeft")) {
-            return new float[] {blend.get("eyeBlinkRight"), blend.get("eyeBlinkLeft")};
+            return new float[] {blend.get("eyeBlinkLeft"), blend.get("eyeBlinkRight")}; // mirrored, see above
         }
         float[] o = eyeOpenness(x, y);
         return new float[] {clamp01((0.28f - o[0]) / 0.20f), clamp01((0.28f - o[1]) / 0.20f)};

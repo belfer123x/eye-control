@@ -60,8 +60,9 @@ public class CoreTest {
         b.put("eyeBlinkLeft", 0.1f);
         SyntheticFace open = new SyntheticFace();
         float[] s = Face.blinkScores(open.x, open.y, b);
-        assertEquals(0.9f, s[0], 1e-6f);
-        assertEquals(0.1f, s[1], 1e-6f);
+        // the image is mirrored, so MediaPipe's "right" is the user's left ({right, left} here)
+        assertEquals(0.1f, s[0], 1e-6f);
+        assertEquals(0.9f, s[1], 1e-6f);
         float[] so = Face.blinkScores(open.x, open.y, null);
         assertTrue(so[0] < 0.1f && so[1] < 0.1f);
         SyntheticFace shut = new SyntheticFace(0, 0, 0, 0, 0.04);
