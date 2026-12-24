@@ -27,7 +27,9 @@ public class CursorView extends View {
     }
 
     public void set(State s, float progress) {
-        if (s != state || Math.abs(progress - this.progress) > 0.02f) {
+        // Both ends always count: the calibration dot turns green only at exactly 1, the ring ends at 0.
+        boolean end = progress != this.progress && (progress <= 0f || progress >= 1f);
+        if (s != state || end || Math.abs(progress - this.progress) > 0.02f) {
             state = s;
             this.progress = progress;
             invalidate();
