@@ -41,7 +41,7 @@ public class Stabilizer {
         if (t < lastMove) lastMove = t; // the clock was set back
         if (!moving) {
             float away = (float) Math.hypot(x - ax, y - ay);
-            if (away <= deadZonePx) return show(ax, ay);
+            if (away <= Math.max(0, deadZonePx)) return show(ax, ay);
             moving = true;
             refX = x;
             refY = y;

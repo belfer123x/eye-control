@@ -256,6 +256,16 @@ public class PointingTest {
     }
 
     @Test
+    public void clickableBackgroundDoesNotTurnTheMagnetOff() {
+        Snapper s = snapper(new float[] {0, 0, W, H}, new float[] {400, 400, 480, 460});
+        float[] p = s.apply(380, 380, W, H); // next to the button, on the background
+        assertTrue("" + p[0], p[0] > 385 && p[1] > 385);
+        for (int i = 0; i < 30; i++) p = s.apply(800, 1500, W, H);
+        assertEquals(800, p[0], 0f);
+        assertEquals(1500, p[1], 0f);
+    }
+
+    @Test
     public void shownCursorNeverJumps() {
         float[] a = {300, 300, 400, 400}, b = {400, 300, 500, 400}, row = {0, 280, 1080, 420};
         for (Snapper s : new Snapper[] {snapper(a, b), snapper(a, b, row), snapper(a)}) {

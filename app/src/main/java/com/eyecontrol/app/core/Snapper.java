@@ -61,7 +61,7 @@ public class Snapper {
             locked = null;
             return new float[] {x, y};
         }
-        locked = pick(targets, x, y);
+        locked = pick(targets, x, y, bigFraction * screenW, bigFraction * screenH);
         float px = 0, py = 0;
         if (locked != null) {
             float d = distance(locked, x, y);
@@ -86,10 +86,12 @@ public class Snapper {
     }
 
     /** The target that pulls at this point, or null. Makes no garbage: it runs on every frame. */
-    private float[] pick(float[][] all, float x, float y) {
+    private float[] pick(float[][] all, float x, float y, float bigW, float bigH) {
         float[] on = null, near = null, old = null;
         float onArea = Float.MAX_VALUE, nearD = Float.MAX_VALUE; // nearD is squared
         for (float[] r : all) {
+            // big both ways (a clickable background) = no pull at all: don't let it hide the buttons on it
+            if (r[2] - r[0] >= bigW && r[3] - r[1] >= bigH) continue;
             if (locked != null && old == null && same(r, locked)) old = r;
             float dx = Math.max(Math.max(r[0] - x, 0), x - r[2]);
             float dy = Math.max(Math.max(r[1] - y, 0), y - r[3]);
