@@ -27,18 +27,21 @@ public class RealUseSimTest {
         final double fps;
         double t, yaw, pitch, fromY, fromP, toY, toP, moveStart, moveLen = 0.1, tremY, tremP;
         double lids = 0.08, talk, talkPhase;
-        double blinkAt, blinkStart = -1, blinkLen, peakR, peakL, lagL, deliberateEnd;
+        double blinkAt, blinkStart = -1, blinkLen, peakR, peakL, lagL;
+        double lostAt = Double.MAX_VALUE, lossRate = 0.05;
         boolean naturalBlinks = true;
+        final List<Double> tapTimes = new ArrayList<>(), pauseTimes = new ArrayList<>();
+        double frozen;
         int lost, taps, scrolls, pauses, frames;
         float x = W / 2f, y = H / 2f, seenX = x, seenY = y;
         Controller.Action lastTap;
         final ArrayDeque<double[]> seen = new ArrayDeque<>();
 
         Sim(long seed, Controller.Config cfg) {
-            rnd = new Random(seed);
+            rnd = new Random(seed * 0x9E3779B97F4A7C15L); // spread: small seeds start out alike
             c = new Controller(cfg);
             face = new NoisyFace(rnd);
-            fps = 15 + 15 * rnd.nextDouble();
+            fps = 15 + 5 * (seed % 4); // seeds 1..4 = 20, 25, 30, 15 fps
             blinkAt = 2;
             run(1.5);
         }
@@ -93,7 +96,11 @@ public class RealUseSimTest {
             if (naturalBlinks && t > blinkAt) {
                 blink(0.10 + 0.15 * rnd.nextDouble());
                 blinkAt = t + 3 + 2 * rnd.nextDouble();
-                if (rnd.nextDouble() < 0.05) lost = 1 + rnd.nextInt(6); // the tracker loses the face
+                if (rnd.nextDouble() < lossRate) lostAt = t + 0.15 * rnd.nextDouble(); // the tracker loses the face
+            }
+            if (t > lostAt) {
+                lost = 1 + rnd.nextInt(6);
+                lostAt = Double.MAX_VALUE;
             }
             talkPhase += dt * 2 * Math.PI * 3.5; // syllables
             double jaw = 0.03 + talk * Math.abs(Math.sin(talkPhase / 2)) * (0.6 + 0.4 * rnd.nextDouble());
@@ -107,10 +114,11 @@ public class RealUseSimTest {
             }
             x = o.x;
             y = o.y;
+            if (c.blink.frozen(t)) frozen += dt;
             for (Controller.Action a : o.actions) {
-                if (a.type == Controller.ActionType.TAP) { taps++; lastTap = a; }
+                if (a.type == Controller.ActionType.TAP) { taps++; lastTap = a; tapTimes.add(t); }
                 if (a.type == Controller.ActionType.SCROLL_DOWN || a.type == Controller.ActionType.SCROLL_UP) scrolls++;
-                if (a.type == Controller.ActionType.PAUSED) { pauses++; c.setPaused(false); }
+                if (a.type == Controller.ActionType.PAUSED) { pauses++; pauseTimes.add(t); c.setPaused(false); }
             }
             seen.add(new double[] {t, x, y});
             while (seen.size() > 1 && seen.peek()[0] < t - REACTION) seen.poll();
@@ -132,17 +140,20 @@ public class RealUseSimTest {
         return v.get(v.size() / 2);
     }
 
-    /** {taps, scrolls, pauses} in 10 minutes of looking around with no intent to act. */
-    static int[] natural(long seed, Controller.Config cfg, double talk, double lids) {
+    /** 10 minutes of looking around with no intent to act. */
+    static Sim natural(long seed, Controller.Config cfg, double talk, double lids, double lossRate) {
         Sim s = new Sim(seed, cfg);
+        s.lossRate = lossRate;
         s.talk = talk;
         s.lids = lids;
         while (s.t < 600) {
             s.moveHead(-8 + 16 * s.rnd.nextDouble(), -6 + 12 * s.rnd.nextDouble(), 0.5);
             s.run(1 + 3 * s.rnd.nextDouble());
         }
-        return new int[] {s.taps, s.scrolls, s.pauses};
+        return s;
     }
+
+    static final StringBuilder missed = new StringBuilder();
 
     /** {tapped once, not at all, more than once} for n deliberate 0.5-0.7 s blinks. */
     static int[] deliberate(long seed, Controller.Config cfg, int n, double lids) {
@@ -159,22 +170,26 @@ public class RealUseSimTest {
             s.blink(0.5 + 0.2 * s.rnd.nextDouble());
             s.run(1.3);
             int got = s.taps - before;
-            if (got == 1) one++; else if (got == 0) none++; else more++;
+            if (got == 1) one++; else if (got == 0) { none++; missed.append(' ').append(seed).append(':').append(i); } else more++;
         }
         return new int[] {one, none, more};
     }
 
-    /** {rms px, largest distance from the mean px, share of frames where the cursor moved} over 60 s at rest. */
-    static double[] rest(long seed, Controller.Config cfg) {
+    /** {rms px, largest distance from the mean px, share of frames where the cursor moved, mean step px per frame} over 60 s at rest. */
+    static double[] rest(long seed, Controller.Config cfg, double noise) {
         Sim s = new Sim(seed, cfg);
+        s.face.noisePx = noise;
+        s.face.driftPx = noise * 1.4;
         s.moveHead(3, 2, 0.5);
         s.run(3);
         List<double[]> p = new ArrayList<>();
         int moved = 0;
+        double shake = 0;
         for (double end = s.t + 60; s.t < end; ) {
             float px = s.x, py = s.y;
             s.step();
             if (s.x != px || s.y != py) moved++;
+            shake += Math.hypot(s.x - px, s.y - py);
             p.add(new double[] {s.x, s.y});
         }
         double mx = 0, my = 0, sq = 0, max = 0;
@@ -184,12 +199,14 @@ public class RealUseSimTest {
             sq += d * d / p.size();
             max = Math.max(max, d);
         }
-        return new double[] {Math.sqrt(sq), max, moved / (double) p.size()};
+        return new double[] {Math.sqrt(sq), max, moved / (double) p.size(), shake / p.size()};
     }
 
     /** {hits, wrong place, no tap in 12 s, median s to reach, median s to tap, median tap error px}. */
-    static double[] targets(long seed, Controller.Config cfg, double sizeDp, int n, boolean magnet) {
+    static double[] targets(long seed, Controller.Config cfg, double sizeDp, int n, boolean magnet, double noise) {
         Sim s = new Sim(seed, cfg);
+        s.face.noisePx = noise;
+        s.face.driftPx = noise * 1.4;
         double half = sizeDp * DP / 2;
         int hit = 0, wrong = 0, timeout = 0;
         List<Double> reach = new ArrayList<>(), tap = new ArrayList<>(), err = new ArrayList<>();
@@ -230,6 +247,16 @@ public class RealUseSimTest {
         return new double[] {hit, wrong, timeout, median(reach), median(tap), median(err)};
     }
 
+    /** 40 targets for each of 4 seeds: counts are summed, medians averaged. */
+    static double[] targets4(Controller.Config cfg, double sizeDp, boolean magnet, double noise) {
+        double[] sum = new double[6];
+        for (long seed = 1; seed <= 4; seed++) {
+            double[] r = targets(seed, cfg, sizeDp, 40, magnet, noise);
+            for (int i = 0; i < 6; i++) sum[i] += i < 3 ? r[i] : r[i] / 4;
+        }
+        return sum;
+    }
+
     static Controller.Config cfg(double smoothing, double blink, double dead) {
         Controller.Config c = new Controller.Config();
         c.smoothing = (float) smoothing;
@@ -240,48 +267,112 @@ public class RealUseSimTest {
 
     @Test
     public void naturalBehaviorRarelyActs() {
-        double[][] cases = {{0, 0.08}, {0.35, 0.08}, {0, 0.40}, {0.35, 0.40}};
-        for (double[] k : cases) for (long seed = 1; seed <= 3; seed++) {
-            int[] r = natural(seed, new Controller.Config(), k[0], k[1]);
-            System.out.printf("natural talk=%.2f lids=%.2f seed=%d: taps=%d scrolls=%d pauses=%d%n", k[0], k[1], seed, r[0], r[1], r[2]);
+        double[][] cases = {{0, 0.08, 0}, {0, 0.08, 0.05}, {0.35, 0.08, 0}, {0, 0.25, 0}, {0, 0.40, 0}};
+        for (double[] k : cases) for (long seed = 1; seed <= 4; seed++) {
+            Sim r = natural(seed, new Controller.Config(), k[0], k[1], k[2]);
+            System.out.printf("natural talk=%.2f lids=%.2f loss=%.2f seed=%d fps=%.0f: taps=%d %.1f scrolls=%d pauses=%d %.1f frozen=%.0fs%n",
+                    k[0], k[1], k[2], seed, r.fps, r.taps, first(r.tapTimes), r.scrolls, r.pauses, first(r.pauseTimes), r.frozen);
+            assertTrue("taps in 10 min: " + r.taps, r.taps <= 10);
+            assertTrue("scrolls in 10 min: " + r.scrolls, r.scrolls <= 2);
+            assertTrue("pauses in 10 min: " + r.pauses, r.pauses <= 5);
         }
-        int[] r = natural(1, new Controller.Config(), 0, 0.08);
-        assertTrue("taps in 10 min: " + r[0], r[0] <= 10);
+        for (double b : new double[] {0.25, 0.3, 0.35, 0.4, 0.5}) {
+            double loss = 0.05;
+            int taps = 0;
+            for (long seed = 1; seed <= 4; seed++) taps += natural(seed, cfg(0.5, b, 16), 0, 0.08, loss).taps;
+            System.out.printf("natural blinkSeconds=%.2f loss=%.2f: taps=%d in 40 min%n", b, loss, taps);
+        }
+    }
+
+    static double first(List<Double> v) {
+        return v.isEmpty() ? -1 : v.get(0);
     }
 
     @Test
     public void deliberateBlinks() {
         for (double lids : new double[] {0.08, 0.25, 0.40}) for (double b : new double[] {0.3, 0.4, 0.5}) {
             int[] sum = new int[3];
-            for (long seed = 1; seed <= 3; seed++) {
-                int[] r = deliberate(seed, cfg(0.5, b, 16), 60, lids);
+            missed.setLength(0);
+            for (long seed = 1; seed <= 4; seed++) {
+                int[] r = deliberate(seed, cfg(0.5, b, 16), 50, lids);
                 for (int i = 0; i < 3; i++) sum[i] += r[i];
             }
-            System.out.printf("deliberate lids=%.2f blinkSeconds=%.1f: one=%d none=%d more=%d of 180%n", lids, b, sum[0], sum[1], sum[2]);
+            System.out.printf("deliberate lids=%.2f blinkSeconds=%.1f: one=%d none=%d more=%d of 200%n", lids, b, sum[0], sum[1], sum[2]);
+            if (sum[1] > 0) System.out.println("  missed seed:index" + missed);
+            if (lids < 0.3 && b < 0.45) assertTrue("worked: " + sum[0], sum[0] >= 180);
         }
     }
 
     @Test
     public void restingCursor() {
-        for (double sm : new double[] {0.3, 0.5, 0.7}) for (double dz : new double[] {8, 16, 24}) {
-            double[] sum = new double[3];
-            for (long seed = 1; seed <= 3; seed++) {
-                double[] r = rest(seed, cfg(sm, 0.4, dz));
-                for (int i = 0; i < 3; i++) sum[i] += r[i] / 3;
+        double[][] settings = {{0.5, 16}, {0.3, 16}, {0.7, 16}, {0.5, 8}, {0.5, 24}};
+        for (double n : new double[] {0.05, 0.1, 0.2, 0.35}) for (double[] k : settings) {
+            double[] sum = new double[4];
+            for (long seed = 1; seed <= 4; seed++) {
+                double[] r = rest(seed, cfg(k[0], 0.4, k[1]), n);
+                for (int i = 0; i < 4; i++) sum[i] += r[i] / 4;
             }
-            System.out.printf("rest smoothing=%.1f deadZone=%.0f: rms=%.1f max=%.1f movedFrames=%.0f%%%n", sm, dz, sum[0], sum[1], 100 * sum[2]);
+            System.out.printf("rest noise=%.2f smoothing=%.1f deadZone=%.0f: rms=%.1f max=%.1f movedFrames=%.0f%% step=%.1f%n", n, k[0], k[1], sum[0], sum[1], 100 * sum[2], sum[3]);
+            assertTrue("rms " + sum[0], sum[0] < 200);
+        }
+    }
+
+    /** The user blinks once (natural) and the camera loses the face during it, e.g. while turning away. */
+    @Test
+    public void faceLostDuringABlink() {
+        for (double gone : new double[] {0.2, 0.5, 1.0, 2.0}) {
+            int taps = 0, pauses = 0;
+            for (long seed = 1; seed <= 4; seed++) {
+                Sim s = new Sim(seed, new Controller.Config());
+                s.naturalBlinks = false;
+                for (int i = 0; i < 50; i++) {
+                    s.run(2);
+                    s.blink(0.10 + 0.15 * s.rnd.nextDouble());
+                    s.run(0.15 * s.rnd.nextDouble());
+                    s.lost = (int) Math.round(gone * s.fps);
+                    s.run(gone + 1);
+                }
+                taps += s.taps;
+                pauses += s.pauses;
+            }
+            System.out.printf("lost %.1fs during a natural blink: taps=%d pauses=%d of 200%n", gone, taps, pauses);
+            assertTrue(taps + pauses <= 200);
         }
     }
 
     @Test
     public void reachingTargets() {
-        for (double size : new double[] {48, 72, 120}) for (boolean m : new boolean[] {true, false}) {
-            double[] r = targets(1, new Controller.Config(), size, 60, m);
-            System.out.printf("targets %.0fdp magnet=%b: hit=%.0f wrong=%.0f timeout=%.0f reach=%.2fs tap=%.2fs err=%.1fpx%n", size, m, r[0], r[1], r[2], r[3], r[4], r[5]);
+        for (double n : new double[] {0.35, 0.1}) for (double size : new double[] {48, 72, 120}) for (boolean m : new boolean[] {true, false}) {
+            double[] r = targets4(new Controller.Config(), size, m, n);
+            assertTrue("hits " + r[0], r[0] >= 80);
+            System.out.printf("targets noise=%.2f %.0fdp magnet=%b: hit=%.0f wrong=%.0f timeout=%.0f reach=%.2fs tap=%.2fs err=%.1fpx%n", n, size, m, r[0], r[1], r[2], r[3], r[4], r[5]);
         }
-        for (double sm : new double[] {0.3, 0.5, 0.7}) for (double dz : new double[] {8, 16, 24}) {
-            double[] r = targets(1, cfg(sm, 0.4, dz), 48, 60, true);
+        for (double sm : new double[] {0.3, 0.7}) for (double dz : new double[] {8, 24}) {
+            double[] r = targets4(cfg(sm, 0.4, dz), 48, true, 0.35);
             System.out.printf("sweep 48dp smoothing=%.1f deadZone=%.0f: hit=%.0f wrong=%.0f timeout=%.0f reach=%.2fs tap=%.2fs err=%.1fpx%n", sm, dz, r[0], r[1], r[2], r[3], r[4], r[5]);
+        }
+    }
+
+    /** Why the smoothing slider hardly matters with a noisy camera: noise looks like speed to the filter. */
+    @Test
+    public void smoothingUnderNoise() {
+        for (double sigma : new double[] {5, 20, 44}) for (double beta : new double[] {0.01, 0.003, 0.001}) for (double sm : new double[] {0.3, 0.7}) {
+            Random rnd = new Random(7);
+            OneEuroFilter f = new OneEuroFilter(cfg(sm, 0.4, 16).minCutoff(), beta);
+            double sq = 0, arrive = -1, t = 0;
+            int n = 5000;
+            for (int i = 0; i < n; i++, t += 0.04) {
+                double v = f.filter(t, sigma * rnd.nextGaussian());
+                sq += v * v / n;
+            }
+            double start = t;
+            for (int i = 0; i < 100; i++, t += 0.04) { // then a clean 600 px move in 0.5 s
+                double k = Math.min(1, (t - start) / 0.5);
+                double v = f.filter(t, 600 * k * k * k * (10 - 15 * k + 6 * k * k));
+                if (arrive < 0 && v > 570) arrive = t - start;
+            }
+            System.out.printf("filter noise=%.0fpx beta=%.3f smoothing=%.1f: rms left=%.1fpx, 600px move in 0.5s arrives after %.2fs%n", sigma, beta, sm, Math.sqrt(sq), arrive);
+            assertTrue(Math.sqrt(sq) < sigma);
         }
     }
 }
