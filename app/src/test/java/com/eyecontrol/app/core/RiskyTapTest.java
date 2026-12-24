@@ -133,6 +133,17 @@ public class RiskyTapTest {
     }
 
     @Test
+    public void slowDwellGetsEnoughTime() {
+        RiskyTap r = new RiskyTap();
+        r.setDwell(true, 3);
+        assertTrue(r.hold(10, 200, 300, "Pay"));
+        assertFalse(r.hold(15.5, 200, 300, "Pay"));
+        r.setDwell(false, 3);
+        assertTrue(r.hold(20, 200, 300, "Pay"));
+        assertTrue("4 seconds again", r.hold(25.5, 200, 300, "Pay"));
+    }
+
+    @Test
     public void timeLeftRunsDown() {
         RiskyTap r = new RiskyTap();
         assertEquals(0f, r.left(10), 0);

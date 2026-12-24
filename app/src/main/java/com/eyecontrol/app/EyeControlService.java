@@ -741,9 +741,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (done[0] || !running || id != session) return;
         done[0] = true;
         risky.radiusPx = 40 * getResources().getDisplayMetrics().density;
+        risky.setDwell(config.dwellClicks, config.dwellSeconds);
         if (risky.hold(SystemClock.uptimeMillis() / 1000.0, x, y, label)) {
             showRisky(x, y);
-            status("כפתור רגיש: כדי לאשר, ללחוץ עליו שוב תוך 4 שניות");
+            status("כפתור רגיש: כדי לאשר, ללחוץ עליו שוב לפני שהטבעת האדומה מתרוקנת");
             return;
         }
         boolean asked = riskyMark != null;

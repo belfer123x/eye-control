@@ -7,6 +7,7 @@ import android.graphics.RegionIterator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -187,8 +188,10 @@ class ButtonScanner {
             List<AccessibilityWindowInfo> windows = new ArrayList<>(service.getWindows());
             windows.removeIf(w -> w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY);
             Collections.sort(windows, (a, b) -> Integer.compare(b.getLayer(), a.getLayer()));
+            DisplayMetrics m = service.getResources().getDisplayMetrics();
+            long big = (long) m.widthPixels * m.heightPixels / 4;
             for (AccessibilityWindowInfo w : windows) {
-                if (takesTouch(w, px, py)) return labelIn(w.getRoot(), px, py, endMs);
+                if (takesTouch(w, px, py)) return labelIn(w.getRoot(), px, py, big, endMs);
             }
         } catch (Exception ignored) {
             // windows can vanish while we look
@@ -207,12 +210,15 @@ class ButtonScanner {
         return r.contains(x, y);
     }
 
-    /** The smallest clickable thing at the point; if nothing says it's clickable (web pages), the smallest thing with text. */
-    private static String labelIn(AccessibilityNodeInfo root, int x, int y, long endMs) {
+    /**
+     * The smallest clickable thing at the point; if nothing says it's clickable (web pages), the smallest thing with text.
+     * A thing bigger than "big" is a whole page, not a button: the words on it say nothing about this tap.
+     */
+    private static String labelIn(AccessibilityNodeInfo root, int x, int y, long big, long endMs) {
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         if (root != null) queue.add(root);
         AccessibilityNodeInfo button = null, words = null;
-        long buttonArea = Long.MAX_VALUE, wordsArea = Long.MAX_VALUE;
+        long buttonArea = big, wordsArea = big;
         Rect r = new Rect();
         for (int left = MAX_LABEL_NODES; left > 0 && !queue.isEmpty() && SystemClock.uptimeMillis() < endMs; left--) {
             AccessibilityNodeInfo n = queue.poll();

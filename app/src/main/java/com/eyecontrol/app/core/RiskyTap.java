@@ -13,7 +13,7 @@ import java.util.Set;
  * The text is only compared here. It is never saved, written to a log or sent anywhere.
  */
 public class RiskyTap {
-    public static final double WAIT_S = 4.0;
+    private static final double WAIT_S = 4.0;
     /** One blink can never be both taps, also when blink and dwell click fire together. */
     public static final double MIN_GAP_S = 0.5;
     /** Longer than this is an article or a chat message, not the name of a button. */
@@ -21,6 +21,8 @@ public class RiskyTap {
 
     /** Set by the service: this many pixels still count as the same place. */
     public float radiusPx = 100f;
+    /** Time for the second tap. */
+    public double waitS = WAIT_S;
 
     // verbs: can come with ו or ל in front
     private static final Set<String> VERBS = set(
@@ -67,12 +69,17 @@ public class RiskyTap {
 
     /** True while a held tap waits for its second tap. */
     public boolean isWaiting(double t) {
-        return waiting && t >= since && t - since <= WAIT_S;
+        return waiting && t >= since && t - since <= waitS;
     }
 
     /** How much of the waiting time is left, 1..0. */
     public float left(double t) {
-        return isWaiting(t) ? (float) (1 - (t - since) / WAIT_S) : 0f;
+        return isWaiting(t) ? (float) (1 - (t - since) / waitS) : 0f;
+    }
+
+    /** A dwell click must first leave the button and then stay on it again, so it gets more time. */
+    public void setDwell(boolean on, double dwellSeconds) {
+        waitS = on ? Math.max(WAIT_S, dwellSeconds + 3) : WAIT_S;
     }
 
     public void cancel() {
