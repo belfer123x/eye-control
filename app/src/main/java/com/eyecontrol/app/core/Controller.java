@@ -46,6 +46,8 @@ public class Controller {
         public float snapRadiusPx = 120f;
         /** From calibration; null = defaults. */
         public Calibrator.Gains gains = null;
+        /** Short tones: "the click is ready, open your eyes", and pause / resume. */
+        public boolean sounds = true;
 
         /** One Euro minimum cutoff (Hz) for the smoothing slider. */
         public double minCutoff() {
@@ -87,6 +89,8 @@ public class Controller {
         public boolean hasFace, paused, centering;
         /** 0..1 for the ring on the cursor (held blink or dwell). */
         public float progress;
+        /** True on one frame of a closure: the eyes were shut long enough, opening them now clicks. */
+        public boolean clickReady;
         /** Calibration dot to show (screen px), or calibIndex = -1. */
         public int calibIndex = -1;
         public float calibX, calibY, calibProgress;
@@ -123,7 +127,7 @@ public class Controller {
     private final Stabilizer stabilizer;
     private double appliedSmoothing = -1;
 
-    private boolean paused;
+    private boolean paused, readySaid;
     private int centerLeft = CENTER_FRAMES;
     private double centerWait = 0;             // this centering waits so long before it collects
     private double centerSince = Double.NaN;   // its first frame
@@ -348,6 +352,12 @@ public class Controller {
                 }
             }
             return finish(o);
+        }
+
+        // The ring fills while the eyes are shut, so nobody sees it: say it once, with a tone.
+        if (blink.clickProgress(t) == 0f) readySaid = false; // no closure, or it already paused
+        else if (!readySaid && !paused && config.blinkClicks && blink.clickReady(t)) {
+            o.clickReady = readySaid = true;
         }
 
         // 3. Blinks -> click / long press. Taps go where the cursor is shown.

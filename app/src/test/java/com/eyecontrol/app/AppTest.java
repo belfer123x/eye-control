@@ -176,6 +176,31 @@ public class AppTest {
     }
 
     @Test
+    public void screenOffStopsTheCameraAndTheTaps() {
+        service.startControl();
+        look(1.5, 0, 0, 0.05f);
+        look(0.3, 0, 0, 0.9f); // the eyes start to close, and the screen goes off
+        app.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+        ShadowLooper.idleMainLooper();
+        assertEquals("the camera is closed", androidx.lifecycle.Lifecycle.State.CREATED,
+                service.getLifecycle().getCurrentState());
+        look(0.6, 0, 0, 0.9f); // late camera results
+        look(0.5, 0, 0, 0.05f);
+        assertEquals(0, gestures().size());
+        assertTrue(service.isRunning());
+
+        app.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_ON));
+        ShadowLooper.idleMainLooper();
+        assertEquals("the camera is open again", androidx.lifecycle.Lifecycle.State.RESUMED,
+                service.getLifecycle().getCurrentState());
+        look(1.5, 0, 0, 0.05f);
+        assertEquals(0, gestures().size());
+        look(0.6, 0, 0, 0.9f);
+        look(0.5, 0, 0, 0.05f);
+        assertEquals("control goes on", 1, gestures().size());
+    }
+
+    @Test
     public void statusComesBackWithTheFace() {
         service.startControl();
         look(1.5, 0, 0, 0.05f);
@@ -241,6 +266,22 @@ public class AppTest {
         ShadowLooper.idleMainLooper();
         assertFalse(service.isRunning());
         assertTrue(status(), status().startsWith("שגיאה"));
+    }
+
+    @Test
+    public void androidDoesNotAnimateTheCursor() throws Exception {
+        // by default the system slides a window to its new place, so the cursor would trail behind the head
+        service.startControl();
+        org.robolectric.shadows.ShadowWindowManagerImpl wm = org.robolectric.shadow.api.Shadow.extract(
+                service.getSystemService(android.view.WindowManager.class));
+        int cursors = 0;
+        for (View v : wm.getViews()) {
+            if (!(v instanceof CursorView)) continue;
+            cursors++;
+            int flags = android.view.WindowManager.LayoutParams.class.getField("privateFlags").getInt(v.getLayoutParams());
+            assertEquals("PRIVATE_FLAG_NO_MOVE_ANIMATION", 1 << 6, flags & 1 << 6);
+        }
+        assertEquals(1, cursors);
     }
 
     private boolean keepsScreenOn() {
