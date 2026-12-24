@@ -161,6 +161,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         if (scanThread != null) scanThread.quitSafely();
         instance = null;
+        status("השירות כבוי");
         lifecycle.setCurrentState(Lifecycle.State.DESTROYED);
         super.onDestroy();
     }
@@ -186,6 +187,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         tracker = new FaceTracker(this, this, this);
+        tracker.setRotation(display().getRotation());
         tracker.start();
         running = true;
         lastFaceMs = SystemClock.uptimeMillis();
@@ -208,10 +210,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Settings changed on the screen: apply them now. */
     public void reloadSettings() {
-        Controller.Config before = new Controller.Config();
-        before.gains = config.gains;
         Prefs.load(this, config);
-        if (config.gains == null) config.gains = before.gains;
         if (running) requestScan();
     }
 
@@ -334,10 +333,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** Full screen size in pixels for the current rotation (same coordinates as gestures). */
     @SuppressWarnings("deprecation")
     private int[] screenSize() {
-        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
-        d.getRealSize(p);
+        display().getRealSize(p);
         return new int[] {p.x, p.y};
+    }
+
+    private Display display() {
+        return getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
     }
 
     // ------------------------------------------------------------ buttons for the magnet
@@ -403,6 +405,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onNoFace(long timeMs) {
         main.post(() -> {
             if (!running || controller == null) return;
+            if (tracker != null) tracker.setRotation(display().getRotation());
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
             if (SystemClock.uptimeMillis() - lastFaceMs > 1500) status("לא רואה פנים");
         });
@@ -416,6 +419,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
         lastFaceMs = SystemClock.uptimeMillis();
+        if (tracker != null) tracker.setRotation(display().getRotation());
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
         moveCursor(o.x, o.y);

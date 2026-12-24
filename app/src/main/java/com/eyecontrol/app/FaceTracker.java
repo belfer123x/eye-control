@@ -57,12 +57,25 @@ public class FaceTracker {
     private ExecutorService executor;
     private FaceLandmarker landmarker;
     private ProcessCameraProvider provider;
+    private ImageAnalysis analysis;
+    private int rotation;
+    private boolean stopped;
     private long lastTs = -1;
 
     public FaceTracker(Context context, LifecycleOwner owner, Listener listener) {
         this.context = context;
         this.owner = owner;
         this.listener = listener;
+    }
+
+    /**
+     * Call on the main thread. displayRotation = Surface.ROTATION_*: a service
+     * isn't told about it by CameraX, and a sideways face is hard to find.
+     */
+    public void setRotation(int displayRotation) {
+        if (displayRotation == rotation) return;
+        rotation = displayRotation;
+        if (analysis != null) analysis.setTargetRotation(displayRotation);
     }
 
     /** Call on the main thread. */
@@ -88,14 +101,16 @@ public class FaceTracker {
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(context);
         future.addListener(() -> {
+            if (stopped) return; // stopped before the camera was ready
             try {
                 provider = future.get();
-                ImageAnalysis analysis = new ImageAnalysis.Builder()
+                analysis = new ImageAnalysis.Builder()
                         .setResolutionSelector(new ResolutionSelector.Builder()
                                 .setResolutionStrategy(new ResolutionStrategy(new Size(640, 480),
                                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                                 .build())
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setTargetRotation(rotation)
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .build();
                 analysis.setAnalyzer(executor, this::analyze);
@@ -109,8 +124,10 @@ public class FaceTracker {
 
     /** Call on the main thread. */
     public void stop() {
+        stopped = true;
         if (provider != null) provider.unbindAll();
         provider = null;
+        analysis = null;
         if (executor != null) {
             ExecutorService ex = executor;
             executor = null;

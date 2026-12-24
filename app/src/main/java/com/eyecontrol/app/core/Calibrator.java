@@ -18,6 +18,9 @@ public class Calibrator {
         {0.5f, 0.5f}, {0.08f, 0.5f}, {0.92f, 0.5f}, {0.5f, 0.08f}, {0.5f, 0.92f},
     };
     public static final double SETTLE = 1.3, COLLECT = 0.9;
+    /** Wait this much longer for a dot that has too few usable frames (blinking, slow phone). */
+    static final double EXTRA = 4.0;
+    static final int MIN_FRAMES = 5;
 
     /** Result: gains for left, right, up, down. */
     public static class Gains {
@@ -40,7 +43,6 @@ public class Calibrator {
     private double start;
     private final float[] sumYaw = new float[TARGETS.length], sumPitch = new float[TARGETS.length];
     private final int[] count = new int[TARGETS.length];
-    private boolean failed;
 
     public void begin(double t) {
         index = 0;
@@ -48,7 +50,18 @@ public class Calibrator {
         java.util.Arrays.fill(sumYaw, 0);
         java.util.Arrays.fill(sumPitch, 0);
         java.util.Arrays.fill(count, 0);
-        failed = false;
+    }
+
+    /** Start the current dot again (the face was lost for a moment). */
+    public void restartDot(double t) {
+        if (!isRunning()) return;
+        start = t;
+        sumYaw[index] = sumPitch[index] = 0;
+        count[index] = 0;
+    }
+
+    public void cancel() {
+        index = -1;
     }
 
     public boolean isRunning() {
@@ -78,7 +91,7 @@ public class Calibrator {
             sumPitch[index] += pitch;
             count[index]++;
         }
-        if (el >= SETTLE + COLLECT) {
+        if (el >= SETTLE + COLLECT && (count[index] >= MIN_FRAMES || el >= SETTLE + COLLECT + EXTRA)) {
             index++;
             start = t;
         }
@@ -89,7 +102,7 @@ public class Calibrator {
         if (!isDone()) return null;
         float[] y = new float[TARGETS.length], p = new float[TARGETS.length];
         for (int i = 0; i < TARGETS.length; i++) {
-            if (count[i] < 5) return null;
+            if (count[i] < MIN_FRAMES) return null;
             y[i] = sumYaw[i] / count[i];
             p[i] = sumPitch[i] / count[i];
         }

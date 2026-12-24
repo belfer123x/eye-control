@@ -16,7 +16,9 @@ import java.util.List;
  * updated "open" level (average while open) and "closed" level (learned from
  * normal blinks, which close the eye fully), and the thresholds sit between them.
  *
- * While an eye is closing, frozen() is true so the cursor doesn't jump.
+ * While an eye is closing, frozen() is true so the cursor doesn't jump. One eye
+ * that stays half or fully "closed" (common when the head turns far) only freezes
+ * the cursor for a moment, so it can't get stuck.
  */
 public class BlinkDetector {
     public enum Event { CLICK, WINK, TOGGLE_PAUSE }
@@ -42,12 +44,16 @@ public class BlinkDetector {
     }
 
     public double minBlink = 0.40, winkMin = 0.30, freezeAfter = 0.20, refractory = 0.30;
+    /** The two eyes of one blink start closing within this time. */
+    static final double PAIR = 0.25;
+    /** A real closing is over by then; longer = the eye just looks like that now. */
+    static final double MAX_PARTIAL_FREEZE = 0.8;
     public boolean winks = false;
     final Eye right = new Eye(), left = new Eye();
 
     private Kind kind = Kind.NONE;
-    private double since, lastEnd = -1e9, lastEvent = -1e9;
-    private boolean pauseFired, moving;
+    private double since, movingSince, lastEnd = -1e9, lastEvent = -1e9;
+    private boolean pauseFired, moving, waitBothOpen;
 
     /** Long close that pauses: always clearly longer than a click blink. */
     public double pauseHold() {
@@ -60,16 +66,20 @@ public class BlinkDetector {
         boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
         right.learn(r, rOpen && lOpen, kind != Kind.NONE);
         left.learn(l, rOpen && lOpen, kind != Kind.NONE);
-        moving = !(rOpen && lOpen);
+        boolean nowMoving = !(rOpen && lOpen);
+        if (nowMoving && !moving) movingSince = t;
+        moving = nowMoving;
+        if (!moving) waitBothOpen = false;
 
         if (rClosed && lClosed) {
             if (kind != Kind.BOTH) {
                 // a blink often starts with one eye a frame early: keep that start time
-                if (kind == Kind.NONE) since = t;
+                // (but not if that eye was already closed long before)
+                if (kind == Kind.NONE || t - since > PAIR) since = t;
                 kind = Kind.BOTH;
                 pauseFired = false;
             }
-        } else if (kind == Kind.NONE) {
+        } else if (kind == Kind.NONE && !waitBothOpen) {
             if (rClosed && lOpen) { kind = Kind.RIGHT; since = t; }
             else if (lClosed && rOpen) { kind = Kind.LEFT; since = t; }
         }
@@ -80,7 +90,8 @@ public class BlinkDetector {
             lastEvent = t;
         }
 
-        if (kind != Kind.NONE && rOpen && lOpen) {
+        // a two-eye blink ends when either eye opens; the other may lag or stay "closed"
+        if (kind == Kind.BOTH ? rOpen || lOpen : kind != Kind.NONE && !moving) {
             double dur = t - since;
             boolean ok = t - lastEvent >= refractory;
             if (kind == Kind.BOTH && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
@@ -92,13 +103,22 @@ public class BlinkDetector {
             }
             kind = Kind.NONE;
             lastEnd = t;
+            waitBothOpen = moving; // the lagging eye is not a wink
         }
         return events;
     }
 
+    /** Forget a blink in progress (the face was lost, so its length is unknown). */
+    public void cancel() {
+        kind = Kind.NONE;
+        moving = false;
+        waitBothOpen = false;
+    }
+
     /** True while an eye is closing/closed and briefly after: don't move the cursor then. */
     public boolean frozen(double t) {
-        return moving || (t - lastEnd) < freezeAfter;
+        double limit = winks ? pauseHold() : MAX_PARTIAL_FREEZE;
+        return kind == Kind.BOTH || (moving && t - movingSince < limit) || (t - lastEnd) < freezeAfter;
     }
 
     /** 0..1 how far a held blink is toward a click (for drawing a ring). */

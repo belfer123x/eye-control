@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
+        scroll.setFitsSystemWindows(true); // Android 15 draws apps under the system bars
         setContentView(scroll);
     }
 
@@ -100,6 +101,8 @@ public class MainActivity extends Activity {
             @Override
             public void onStatus(String t, boolean running) {
                 runOnUiThread(() -> {
+                    refresh(); // the service may have just connected or gone
+                    if (EyeControlService.get() == null) return;
                     runState.setText("מצב: " + t);
                     startStop.setText(running ? "עצירה" : "התחלה");
                     if (!running) live.setText("");

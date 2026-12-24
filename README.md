@@ -50,7 +50,7 @@ GitHub בונה את האפליקציה לבד בכל עדכון (`.github/workf
 - המודל `face_landmarker.task` כבר בתוך `app/src/main/assets`.
 
 ## בדיקות
-`app/src/test/.../CoreTest.java` – 19 בדיקות ללוגיקה (פנים מדומות: סיבוב ראש, מצמוצים, השהיה, גלילה, Dwell, מרכוז).
+`app/src/test/.../CoreTest.java` – 38 בדיקות ללוגיקה (פנים מדומות: סיבוב ראש, מצמוצים, השהיה, גלילה, Dwell, מרכוז).
 ב-Android Studio: קליק ימני על הקובץ > Run.
 
 ## מגבלות ידועות
