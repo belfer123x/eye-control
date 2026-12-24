@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.eyecontrol.app.core.Controller;
 import com.eyecontrol.app.core.MenuLayout;
 import com.eyecontrol.app.core.Panel;
+import com.eyecontrol.app.core.Swipe;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -314,7 +315,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         recenter(); // the phone was probably moved meanwhile
     }
 
-    /** No face: half a blink or a held mouth from before must not count when it returns. */
+    /** One lost frame changes nothing; after half a second the logic drops half a blink or a held mouth itself. */
     private void dropFace() {
         int[] s = screenSize();
         controller.noFace(s[0], s[1]);
@@ -609,10 +610,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 if (!panels.covers(a.x, a.y) && !tab.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
-                scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], true));
                 break;
             case SCROLL_UP:
-                scroll(screen[0] / 2f, screen[1] * 0.35f, screen[1] * 0.70f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], false));
                 break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
@@ -691,9 +692,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    /** Never starts on an open panel. */
-    private void scroll(float x, float y1, float y2) {
-        if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
+    /** Scrolls what is under the cursor. Never starts on an open panel. */
+    private void scroll(float[] s) {
+        if (!panels.covers(s[0], s[1])) gesture(s[0], s[1], s[2], s[3], 350);
     }
 
     /** Newer windows cover older ones. */
