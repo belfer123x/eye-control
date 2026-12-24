@@ -641,15 +641,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void perform(Controller.Action a, int[] screen) {
-        if (a.type != Controller.ActionType.TAP || menu.isOpen() || menu.covers(a.x, a.y)) cancelRisky();
+        boolean press = a.type == Controller.ActionType.TAP || a.type == Controller.ActionType.LONG_PRESS;
+        if (!press || menu.isOpen() || menu.covers(a.x, a.y)) cancelRisky();
         if (menuTook(a, screen)) return;
         switch (a.type) {
             case TAP:
-                if (riskyTook(a.x, a.y)) break; // sent from there, after a look at the button
+                if (riskyTook(a.x, a.y, 60)) break; // sent from there, after a look at the button
                 gesture(a.x, a.y, a.x, a.y, 60);
                 flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
             case LONG_PRESS:
+                if (riskyTook(a.x, a.y, 800)) break; // most buttons also react when a long press ends
                 gesture(a.x, a.y, a.x, a.y, 800);
                 flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
@@ -717,17 +719,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
      * Looks what is under the tap, on the background thread so a slow app can't freeze the cursor.
      * Returns false if the check is off: perform() then sends the tap as always.
      */
-    private boolean riskyTook(float x, float y) {
+    private boolean riskyTook(float x, float y, long pressMs) {
         if (scanHandler == null || !Prefs.flag(Prefs.sp(this), "confirm_risky", true)) {
             cancelRisky();
             return false;
         }
         boolean[] done = {false}; // main thread only
         int id = session;
-        Runnable tooSlow = () -> riskyAnswer(done, id, x, y, null);
+        Runnable tooSlow = () -> riskyAnswer(done, id, x, y, pressMs, null);
         boolean posted = scanHandler.post(() -> {
             String label = ButtonScanner.labelAt(this, x, y);
-            main.post(() -> riskyAnswer(done, id, x, y, label));
+            main.post(() -> riskyAnswer(done, id, x, y, pressMs, label));
         });
         if (!posted) return false;
         main.postDelayed(tooSlow, RISKY_READ_MS);
@@ -735,7 +737,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     /** Sends the tap, or holds it and asks for a second one. The label stays on the phone: never log it. */
-    private void riskyAnswer(boolean[] done, int id, float x, float y, String label) {
+    private void riskyAnswer(boolean[] done, int id, float x, float y, long pressMs, String label) {
         if (done[0] || !running || id != session) return;
         done[0] = true;
         risky.radiusPx = 40 * getResources().getDisplayMetrics().density;
@@ -746,7 +748,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         boolean asked = riskyMark != null;
         cancelRisky();
-        gesture(x, y, x, y, 60);
+        gesture(x, y, x, y, pressMs);
         flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
         if (asked) status(stateText());
     }
