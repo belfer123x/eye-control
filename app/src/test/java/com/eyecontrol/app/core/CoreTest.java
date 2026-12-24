@@ -1,0 +1,302 @@
+package com.eyecontrol.app.core;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import org.junit.Test;
+
+/** Unit tests for the pure logic. In Android Studio: right-click this file > Run. */
+public class CoreTest {
+    static final int W = 1080, H = 2340;
+    static final double FPS = 30;
+
+    // ---------------------------------------------------------------- Face
+
+    @Test
+    public void headFeaturesFollowRotation() {
+        float[] c = Face.head(new SyntheticFace().x, new SyntheticFace().y);
+        float[] right = Face.head(SyntheticFace.head(10, 0).x, SyntheticFace.head(10, 0).y);
+        float[] left = Face.head(SyntheticFace.head(-10, 0).x, SyntheticFace.head(-10, 0).y);
+        float[] down = Face.head(SyntheticFace.head(0, 8).x, SyntheticFace.head(0, 8).y);
+        assertEquals(0f, c[0], 1e-5f);
+        assertTrue("turn right -> yaw up", right[0] > c[0] + 0.05f);
+        assertTrue("turn left -> yaw down", left[0] < c[0] - 0.05f);
+        assertTrue("tilt down -> pitch up", down[1] > c[1] + 0.03f);
+    }
+
+    @Test
+    public void headFeaturesIgnoreTilt() {
+        // rolling the whole image 15 degrees shouldn't change yaw much
+        SyntheticFace f = SyntheticFace.head(8, 0);
+        float[] rx = new float[f.x.length], ry = new float[f.y.length];
+        double r = Math.toRadians(15);
+        for (int i = 0; i < f.x.length; i++) {
+            rx[i] = (float) (f.x[i] * Math.cos(r) - f.y[i] * Math.sin(r));
+            ry[i] = (float) (f.x[i] * Math.sin(r) + f.y[i] * Math.cos(r));
+        }
+        assertEquals(Face.head(f.x, f.y)[0], Face.head(rx, ry)[0], 1e-4f);
+        assertEquals(Face.head(f.x, f.y)[1], Face.head(rx, ry)[1], 1e-4f);
+    }
+
+    @Test
+    public void gazeFollowsIris() {
+        SyntheticFace f = new SyntheticFace(0, 0, 0.1, 0.05, 0.3);
+        float[] g = Face.gaze(f.x, f.y);
+        assertEquals(0.1f, g[0], 1e-4f);
+        assertEquals(0.05f, g[1], 1e-4f);
+    }
+
+    @Test
+    public void blinkScoresFromBlendshapesOrEyelids() {
+        Map<String, Float> b = new HashMap<>();
+        b.put("eyeBlinkRight", 0.9f);
+        b.put("eyeBlinkLeft", 0.1f);
+        SyntheticFace open = new SyntheticFace();
+        float[] s = Face.blinkScores(open.x, open.y, b);
+        assertEquals(0.9f, s[0], 1e-6f);
+        assertEquals(0.1f, s[1], 1e-6f);
+        float[] so = Face.blinkScores(open.x, open.y, null);
+        assertTrue(so[0] < 0.1f && so[1] < 0.1f);
+        SyntheticFace shut = new SyntheticFace(0, 0, 0, 0, 0.04);
+        float[] sc = Face.blinkScores(shut.x, shut.y, null);
+        assertTrue(sc[0] > 0.9f && sc[1] > 0.9f);
+    }
+
+    // ---------------------------------------------------------------- Blinks
+
+    /** steps: {seconds, right, left}. */
+    static List<BlinkDetector.Event> blinks(BlinkDetector d, double[][] steps) {
+        List<BlinkDetector.Event> out = new ArrayList<>();
+        double t = 0;
+        for (double[] s : steps) {
+            for (int i = 0; i < Math.round(s[0] * FPS); i++) {
+                out.addAll(d.update(t, (float) s[1], (float) s[2]));
+                t += 1 / FPS;
+            }
+        }
+        return out;
+    }
+
+    @Test
+    public void quickBlinkDoesNothing() {
+        assertTrue(blinks(new BlinkDetector(), new double[][] {{1, .05, .05}, {.15, .9, .9}, {1, .05, .05}}).isEmpty());
+    }
+
+    @Test
+    public void longBlinkClicksOnce() {
+        assertEquals(List.of(BlinkDetector.Event.CLICK),
+                blinks(new BlinkDetector(), new double[][] {{1, .05, .05}, {.6, .9, .9}, {1, .05, .05}}));
+    }
+
+    @Test
+    public void unevenBlinkIsStillOneClick() {
+        assertEquals(List.of(BlinkDetector.Event.CLICK), blinks(new BlinkDetector(),
+                new double[][] {{1, .05, .05}, {.1, .9, .2}, {.5, .9, .9}, {.1, .9, .2}, {1, .05, .05}}));
+    }
+
+    @Test
+    public void winkIsWink() {
+        assertEquals(List.of(BlinkDetector.Event.WINK),
+                blinks(new BlinkDetector(), new double[][] {{1, .05, .05}, {.5, .05, .9}, {1, .05, .05}}));
+    }
+
+    @Test
+    public void longCloseTogglesPauseOnce() {
+        assertEquals(List.of(BlinkDetector.Event.TOGGLE_PAUSE),
+                blinks(new BlinkDetector(), new double[][] {{1, .05, .05}, {2.5, .9, .9}, {1, .05, .05}}));
+    }
+
+    @Test
+    public void frozenWhileClosing() {
+        BlinkDetector d = new BlinkDetector();
+        d.update(0, .05f, .05f);
+        assertFalse(d.frozen(0));
+        d.update(0.1, .45f, .45f);
+        assertTrue(d.frozen(0.1));
+        d.update(0.2, .9f, .9f);
+        d.update(0.3, .05f, .05f);
+        assertTrue(d.frozen(0.35));
+        assertFalse(d.frozen(0.6));
+    }
+
+    // ---------------------------------------------------------------- Smoothing etc.
+
+    @Test
+    public void oneEuroReducesJitterAndFollowsJumps() {
+        OneEuroFilter f = new OneEuroFilter(1.0, 0.004);
+        Random rnd = new Random(1);
+        double rawVar = 0, outVar = 0;
+        int n = 0;
+        for (int i = 0; i < 90; i++) {
+            double raw = 500 + rnd.nextGaussian() * 15;
+            double out = f.filter(i / FPS, raw);
+            if (i >= 30) {
+                rawVar += (raw - 500) * (raw - 500);
+                outVar += (out - 500) * (out - 500);
+                n++;
+            }
+        }
+        assertTrue(Math.sqrt(outVar / n) < Math.sqrt(rawVar / n) / 2);
+        double last = 0;
+        for (int i = 90; i < 120; i++) last = f.filter(i / FPS, 1200);
+        assertEquals(1200, last, 30);
+    }
+
+    @Test
+    public void holdGestureFiresAfterHoldAndRepeats() {
+        HoldGesture g = new HoldGesture(0.45f, 0.25f, 0.35, 0.9);
+        int fires = 0;
+        for (int i = 0; i < 60; i++) if (g.update(i / FPS, 0.7f)) fires++; // 2 s held
+        assertEquals(2, fires); // at 0.35 s and 1.25 s
+        g.update(2.1, 0.1f);
+        assertFalse(g.isActive());
+        assertFalse(g.update(2.2, 0.7f)); // new hold starts, no instant fire
+    }
+
+    @Test
+    public void dwellClicksOnceUntilMoved() {
+        DwellClicker d = new DwellClicker(1.0, 30);
+        int clicks = 0;
+        for (int i = 0; i < 90; i++) if (d.update(i / FPS, 500 + (i % 3), 500)) clicks++;
+        assertEquals(1, clicks);
+        d.update(3.0, 900, 500);
+        boolean again = false;
+        for (int i = 0; i < 40; i++) again |= d.update(3.0 + i / FPS, 900, 500);
+        assertTrue(again);
+    }
+
+    // ---------------------------------------------------------------- Controller
+
+    static class Sim {
+        final Controller c;
+        double t = 0;
+        final List<Controller.Action> actions = new ArrayList<>();
+        Controller.Output last;
+
+        Sim(Controller.Config cfg) {
+            c = new Controller(cfg);
+        }
+
+        void run(double seconds, double yaw, double pitch, Map<String, Float> blend) {
+            for (int i = 0; i < Math.round(seconds * FPS); i++) {
+                SyntheticFace f = SyntheticFace.head(yaw, pitch);
+                last = c.update(t, f.x, f.y, blend, W, H);
+                actions.addAll(last.actions);
+                t += 1 / FPS;
+            }
+        }
+
+        List<Controller.ActionType> types() {
+            List<Controller.ActionType> out = new ArrayList<>();
+            for (Controller.Action a : actions) out.add(a.type);
+            return out;
+        }
+    }
+
+    static Map<String, Float> eyes(float closed) {
+        Map<String, Float> m = new HashMap<>();
+        m.put("eyeBlinkRight", closed);
+        m.put("eyeBlinkLeft", closed);
+        return m;
+    }
+
+    @Test
+    public void controllerCentersThenFollowsHead() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 3, 2, eyes(0.05f)); // neutral pose is not exactly straight
+        assertEquals(List.of(Controller.ActionType.CENTERED), s.types());
+        assertEquals(W / 2f, s.last.x, 15);
+        assertEquals(H / 2f, s.last.y, 15);
+        s.run(1.5, 3 + 6, 2, eyes(0.05f)); // turn right
+        assertTrue("cursor goes right: " + s.last.x, s.last.x > W * 0.75);
+        s.run(1.5, 3 - 6, 2 + 5, eyes(0.05f)); // turn left and down
+        assertTrue("cursor goes left: " + s.last.x, s.last.x < W * 0.25);
+        assertTrue("cursor goes down: " + s.last.y, s.last.y > H * 0.7);
+        s.run(1.5, 3 + 30, 2 - 30, eyes(0.05f)); // way too far: stays on screen
+        assertTrue(s.last.x <= W - 1 && s.last.y >= 0);
+    }
+
+    @Test
+    public void longBlinkTapsWhereTheCursorWas() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(1.5, 5, 0, eyes(0.05f));
+        float x = s.last.x, y = s.last.y;
+        s.run(0.6, 5, 3, eyes(0.9f)); // eyes closed (and head drifts): cursor must not move
+        s.run(0.1, 5, 3, eyes(0.05f));
+        Controller.Action tap = null;
+        for (Controller.Action a : s.actions) if (a.type == Controller.ActionType.TAP) tap = a;
+        assertTrue(s.types().toString(), tap != null);
+        assertEquals(x, tap.x, 1);
+        assertEquals(y, tap.y, 1);
+    }
+
+    @Test
+    public void pauseStopsEverythingUntilResumed() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(2.0, 0, 0, eyes(0.9f));
+        s.run(0.5, 0, 0, eyes(0.05f));
+        assertTrue(s.c.isPaused());
+        float x = s.last.x;
+        s.run(1.0, 8, 0, eyes(0.05f));
+        assertEquals("cursor stays while paused", x, s.last.x, 0.5);
+        s.run(0.6, 8, 0, eyes(0.9f)); // a normal click blink while paused: nothing
+        s.run(0.3, 8, 0, eyes(0.05f));
+        assertFalse(s.types().contains(Controller.ActionType.TAP));
+        s.run(2.0, 8, 0, eyes(0.9f));
+        s.run(0.5, 8, 0, eyes(0.05f));
+        assertFalse(s.c.isPaused());
+        assertEquals(List.of(Controller.ActionType.CENTERED, Controller.ActionType.PAUSED,
+                Controller.ActionType.RESUMED), s.types());
+    }
+
+    @Test
+    public void openMouthScrollsWithoutMovingCursor() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        float x = s.last.x, y = s.last.y;
+        Map<String, Float> mouth = eyes(0.05f);
+        mouth.put("jawOpen", 0.8f);
+        s.run(0.6, 0, 0, mouth);
+        s.run(0.3, 0, 0, eyes(0.05f));
+        assertTrue(s.types().contains(Controller.ActionType.SCROLL_DOWN));
+        assertEquals(x, s.last.x, 1);
+        assertEquals(y, s.last.y, 1);
+        Map<String, Float> brow = eyes(0.05f);
+        brow.put("browInnerUp", 0.9f);
+        s.run(0.6, 0, 0, brow);
+        assertTrue(s.types().contains(Controller.ActionType.SCROLL_UP));
+    }
+
+    @Test
+    public void dwellTapWhenEnabled() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        cfg.blinkClicks = false;
+        Sim s = new Sim(cfg);
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(1.0, 6, 0, eyes(0.05f)); // move away from center
+        s.run(2.0, 6, 0, eyes(0.05f)); // rest
+        long taps = s.types().stream().filter(a -> a == Controller.ActionType.TAP).count();
+        assertEquals(1, taps);
+    }
+
+    @Test
+    public void recenterMakesCurrentPoseTheMiddle() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(1, 7, 0, eyes(0.05f));
+        assertTrue(s.last.x > W * 0.75);
+        s.c.requestCenter();
+        s.run(1.5, 7, 0, eyes(0.05f));
+        assertEquals(W / 2f, s.last.x, 15);
+    }
+}

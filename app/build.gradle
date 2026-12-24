@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.eyecontrol.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.eyecontrol.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+    }
+
+    // A fixed debug key (in the repo) so every new build installs over the old one.
+    // Not secret: it only signs test builds.
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // keep the face model uncompressed so MediaPipe can map it
+    androidResources {
+        noCompress 'task'
+    }
+}
+
+dependencies {
+    def camerax = '1.4.1'
+    implementation "androidx.camera:camera-core:$camerax"
+    implementation "androidx.camera:camera-camera2:$camerax"
+    implementation "androidx.camera:camera-lifecycle:$camerax"
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'com.google.guava:guava:33.3.1-android' // ListenableFuture for CameraX
+    implementation 'androidx.lifecycle:lifecycle-runtime:2.8.7'
+    implementation 'com.google.mediapipe:tasks-vision:0.10.14'
+
+    testImplementation 'junit:junit:4.13.2'
+}
