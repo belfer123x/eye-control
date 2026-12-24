@@ -156,6 +156,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         return running;
     }
 
+    /** For practice: the cursor {x, y} in screen pixels, or null while nobody moves it (paused, no face). */
+    public float[] cursorAt() {
+        if (!running || cursor == null || controller.isPaused()
+                || SystemClock.uptimeMillis() - lastFaceMs > 500) return null;
+        return new float[] {cursorParams.x + cursorSize / 2f, cursorParams.y + cursorSize / 2f};
+    }
+
     // ------------------------------------------------------------ service lifecycle
 
     @Override
