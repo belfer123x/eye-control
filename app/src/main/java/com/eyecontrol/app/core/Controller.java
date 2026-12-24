@@ -216,6 +216,11 @@ public class Controller {
             o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
         }
 
+        if (centerLeft > 0 || calibrator.isRunning()) { // a hold from before must not finish after
+            mouth.reset();
+            brows.reset();
+        }
+
         // 1. Centering: wait for the head to get there, then average a few frames.
         if (centerLeft > 0) {
             if (calibrator.isRunning()) calibrator.begin(t); // its dots come after this
@@ -310,8 +315,8 @@ public class Controller {
             }
         }
 
-        // 5. Face gestures -> scroll.
-        if (!paused && config.faceScroll) {
+        // 5. Face gestures -> scroll. Not while the eyes are closing: the page must not move under a click.
+        if (!paused && config.faceScroll && !blink.frozen(t)) {
             if (mouth.update(t, Face.blend(blend, "jawOpen"))) {
                 o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
             }

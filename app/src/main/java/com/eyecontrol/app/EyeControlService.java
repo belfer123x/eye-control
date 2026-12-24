@@ -43,6 +43,8 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.eyecontrol.app.core.Controller;
 import com.eyecontrol.app.core.MenuLayout;
 import com.eyecontrol.app.core.Panel;
+import com.eyecontrol.app.core.Swipe;
+import com.eyecontrol.app.core.Recording;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -281,6 +283,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void stopControl() {
         if (!running) return;
         running = false;
+        DiagnosticsView.stop();
         main.removeCallbacks(everySecond);
         getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (tracker != null) tracker.stop();
@@ -318,10 +321,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         recenter(); // the phone was probably moved meanwhile
     }
 
-    /** No face: half a blink or a held mouth from before must not count when it returns. */
+    /** One lost frame changes nothing; after half a second the logic drops half a blink or a held mouth itself. */
     private void dropFace() {
         int[] s = screenSize();
         controller.noFace(s[0], s[1]);
+        DiagnosticsView.noFace(SystemClock.uptimeMillis(), s);
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -339,6 +343,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             return;
         }
         controller.requestCenter();
+        DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.CENTER);
         status("מתמרכז: הסתכלו ישר על מרכז המסך");
     }
 
@@ -348,7 +353,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך ללחוץ התחלה קודם");
             return;
         }
-        controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
+        double now = SystemClock.uptimeMillis() / 1000.0;
+        controller.startCalibration(now);
+        DiagnosticsView.command(now, Recording.CALIBRATE);
         status("כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה");
     }
 
@@ -579,6 +586,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
+        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o);
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
@@ -630,10 +638,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 if (!panels.covers(a.x, a.y) && !tab.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
-                scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], true));
                 break;
             case SCROLL_UP:
-                scroll(screen[0] / 2f, screen[1] * 0.35f, screen[1] * 0.70f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], false));
                 break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
@@ -646,6 +654,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 beep(ToneGenerator.TONE_PROP_BEEP2);
                 longPressNext = false;
                 if (panels.content() == menu) panels.close();
+                beep(ToneGenerator.TONE_PROP_BEEP2);
                 status(runningText());
                 break;
             case RESUMED:
@@ -716,9 +725,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    /** Never starts on an open panel. */
-    private void scroll(float x, float y1, float y2) {
-        if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
+    /** Scrolls what is under the cursor. Never starts on an open panel. */
+    private void scroll(float[] s) {
+        if (!panels.covers(s[0], s[1])) gesture(s[0], s[1], s[2], s[3], 350);
     }
 
     /** Newer windows cover older ones. */
@@ -743,6 +752,21 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, durationMs))
                 .build();
         dispatchGesture(g, null, null);
+    }
+
+    /** Starts the test log, with a new Controller so that the log holds everything a replay needs. */
+    public boolean startLog() {
+        if (!running || controller == null) return false;
+        boolean paused = controller.isPaused();
+        controller = new Controller(config);
+        DiagnosticsView.start(this, wm, overlayParams(WindowManager.LayoutParams.WRAP_CONTENT));
+        if (paused) {
+            controller.setPaused(true);
+            DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.PAUSE);
+        }
+        requestScan();
+        status("מתמרכז: הסתכלו ישר על מרכז המסך");
+        return true;
     }
 
     private void status(String text) {
