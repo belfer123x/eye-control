@@ -581,7 +581,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
-        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o);
+        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o,
+                panels.content() != null && panels.content() != menu);
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;

@@ -31,11 +31,11 @@ import java.util.Map;
  */
 @SuppressWarnings("ViewConstructor") // built in code only
 public class DiagnosticsView extends LinearLayout {
-    private static Recording log = new Recording();
+    static Recording log = new Recording();
     private static View sign; // shown over every app while the log is on
     private static WindowManager wm;
     /** One of our own screens has the focus. Only then may the log keep positions (see Recording). */
-    private static boolean ownScreen;
+    static boolean ownScreen;
 
     private final TextView state;
     private final Button toggle;
@@ -72,9 +72,10 @@ public class DiagnosticsView extends LinearLayout {
         sign = null;
     }
 
+    /** @param keyboard a keyboard of ours may be open: where the cursor is would tell what is typed */
     static void frame(long timeMs, float[] x, float[] y, Map<String, Float> blend, int[] screen,
-                      Controller.Config config, Controller c, Controller.Output o) {
-        if (isOn()) log.frame(timeMs / 1000.0, x, y, blend, screen[0], screen[1], ownScreen, config,
+                      Controller.Config config, Controller c, Controller.Output o, boolean keyboard) {
+        if (isOn()) log.frame(timeMs / 1000.0, x, y, blend, screen[0], screen[1], ownScreen && !keyboard, config,
                 c.blink.levels(), o, SystemClock.uptimeMillis() - timeMs);
     }
 
