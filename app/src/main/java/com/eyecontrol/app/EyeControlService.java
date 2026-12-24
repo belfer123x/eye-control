@@ -298,6 +298,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void dropFace() {
         int[] s = screenSize();
         controller.noFace(s[0], s[1]);
+        DiagnosticsView.noFace(SystemClock.uptimeMillis(), s);
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -530,7 +531,6 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onNoFace(long timeMs) {
         main.post(() -> {
             if (!running || asleep || controller == null) return;
-            DiagnosticsView.noFace(timeMs, screenSize());
             lastFrameMs = SystemClock.uptimeMillis();
             dropFace();
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
