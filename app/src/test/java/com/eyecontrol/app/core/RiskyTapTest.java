@@ -133,6 +133,13 @@ public class RiskyTapTest {
     }
 
     @Test
+    public void aCountdownOnTheButtonDoesNotBlockIt() {
+        RiskyTap r = new RiskyTap();
+        assertTrue(r.hold(10, 200, 300, "Pay (0:12)"));
+        assertFalse(r.hold(12, 200, 300, "Pay (0:10)"));
+    }
+
+    @Test
     public void slowDwellGetsEnoughTime() {
         RiskyTap r = new RiskyTap();
         r.setDwell(true, 3);

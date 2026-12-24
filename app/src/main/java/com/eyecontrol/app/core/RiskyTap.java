@@ -42,18 +42,19 @@ public class RiskyTap {
     private boolean waiting;
     private double since;
     private float x, y;
-    private String label;
+    private String word; // only the risky word: the rest of the text can change ("Pay (0:12)")
 
     /**
      * A tap at (x, y) on a thing with this text (null = the text is not known).
      * Returns true if the tap must not be sent now: it needs a second one.
      */
     public boolean hold(double t, float x, float y, String label) {
-        if (!isRisky(label)) {
+        String word = riskyWordIn(label);
+        if (word == null) {
             cancel();
             return false;
         }
-        if (isWaiting(t) && label.equals(this.label)
+        if (isWaiting(t) && word.equals(this.word)
                 && Math.hypot(x - this.x, y - this.y) <= radiusPx) {
             if (t - since < MIN_GAP_S) return true;
             cancel();
@@ -63,7 +64,7 @@ public class RiskyTap {
         since = t;
         this.x = x;
         this.y = y;
-        this.label = label;
+        this.word = word;
         return true;
     }
 
@@ -84,34 +85,39 @@ public class RiskyTap {
 
     public void cancel() {
         waiting = false;
-        label = null;
+        word = null;
     }
 
     // ------------------------------------------------------------ words
 
     /** Lines are separate texts (a button can hold a few). One risky line is enough. */
     public static boolean isRisky(String text) {
-        if (text == null) return false;
-        for (String line : text.split("[\\r\\n]+")) {
-            if (riskyLine(line)) return true;
-        }
-        return false;
+        return riskyWordIn(text) != null;
     }
 
-    private static boolean riskyLine(String line) {
+    private static String riskyWordIn(String text) {
+        if (text == null) return null;
+        for (String line : text.split("[\\r\\n]+")) {
+            String word = riskyLine(line);
+            if (word != null) return word;
+        }
+        return null;
+    }
+
+    private static String riskyLine(String line) {
         // vowel points, direction marks and other invisible signs are not part of a word
         String clean = line.replaceAll("[\\p{Mn}\\p{Cf}]", "").toLowerCase(Locale.ROOT);
         String[] words = clean.trim().split("[^\\p{L}]+");
         int count = 0;
         for (String w : words) if (!w.isEmpty()) count++;
-        if (count > MAX_WORDS) return false;
+        if (count > MAX_WORDS) return null;
         String before = "";
         for (String w : words) {
             if (w.isEmpty()) continue;
-            if (riskyWord(w) || PAIRS.contains(before + " " + w)) return true;
+            if (riskyWord(w) || PAIRS.contains(before + " " + w)) return w;
             before = w;
         }
-        return false;
+        return null;
     }
 
     private static boolean riskyWord(String w) {
