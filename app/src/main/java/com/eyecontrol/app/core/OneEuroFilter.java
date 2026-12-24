@@ -5,6 +5,8 @@ package com.eyecontrol.app.core;
  * lags little when it moves fast. Standard choice for pointer jitter.
  */
 public class OneEuroFilter {
+    /** No samples for longer than this (seconds) = start over, old speed and position mean nothing. */
+    public static final double MAX_GAP = 0.5;
     private final double minCutoff, beta, dCutoff;
     private boolean started;
     private double xPrev, dxPrev, tPrev;
@@ -24,8 +26,17 @@ public class OneEuroFilter {
         return 1.0 / (1.0 + tau / dt);
     }
 
-    /** t in seconds. */
+    /**
+     * t in seconds. A broken sample (NaN, infinite, or not newer than the last
+     * one) is ignored: the last value is returned and the state doesn't change.
+     */
     public double filter(double t, double x) {
+        if (Double.isNaN(x) || Double.isInfinite(x) || Double.isNaN(t) || Double.isInfinite(t)) {
+            return started ? xPrev : x;
+        }
+        // a long gap, or a clock that was set back
+        if (started && Math.abs(t - tPrev) > MAX_GAP) started = false;
+        if (started && t <= tPrev) return xPrev;
         if (!started) {
             started = true;
             tPrev = t;

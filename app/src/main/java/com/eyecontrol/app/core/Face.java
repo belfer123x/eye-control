@@ -26,6 +26,7 @@ public final class Face {
      * mouth doesn't move the cursor.
      */
     public static float[] head(float[] x, float[] y) {
+        if (!has(x, y, R_EYE_OUT) || !has(x, y, L_EYE_OUT) || !has(x, y, NOSE_TIP)) return new float[] {0f, 0f};
         float ax = x[R_EYE_OUT], ay = y[R_EYE_OUT], bx = x[L_EYE_OUT], by = y[L_EYE_OUT];
         float dx = bx - ax, dy = by - ay;
         float d = (float) Math.hypot(dx, dy);
@@ -46,7 +47,27 @@ public final class Face {
         return new float[] {(r[0] + l[0]) / 2f, (r[1] + l[1]) / 2f};
     }
 
+    /**
+     * True when the points that steer the cursor are all there and are real
+     * numbers. When false, head() can only answer {0, 0}, so treat the frame as
+     * "no face" instead of moving the cursor.
+     */
+    public static boolean usable(float[] x, float[] y) {
+        return has(x, y, R_EYE_OUT) && has(x, y, L_EYE_OUT) && has(x, y, NOSE_TIP)
+                && dist(x, y, R_EYE_OUT, L_EYE_OUT) >= 1e-6f;
+    }
+
+    /** Landmark i exists in both arrays and is a real number. */
+    private static boolean has(float[] x, float[] y, int i) {
+        return x != null && y != null && i < x.length && i < y.length && finite(x[i]) && finite(y[i]);
+    }
+
+    private static boolean finite(float v) {
+        return !Float.isNaN(v) && !Float.isInfinite(v);
+    }
+
     private static float[] eyeGaze(float[] x, float[] y, int c1, int c2, int iris) {
+        if (!has(x, y, c1) || !has(x, y, c2) || !has(x, y, iris)) return new float[] {0f, 0f};
         // corner a = the one on the image left
         int a = x[c1] <= x[c2] ? c1 : c2, b = a == c1 ? c2 : c1;
         float dx = x[b] - x[a], dy = y[b] - y[a];
@@ -60,9 +81,16 @@ public final class Face {
     /** Eyelid gap / eye width, {right, left}. Open ~0.25-0.35, closed below ~0.1. */
     public static float[] eyeOpenness(float[] x, float[] y) {
         return new float[] {
-            dist(x, y, R_EYE_UP, R_EYE_DOWN) / Math.max(1e-6f, dist(x, y, R_EYE_OUT, R_EYE_IN)),
-            dist(x, y, L_EYE_UP, L_EYE_DOWN) / Math.max(1e-6f, dist(x, y, L_EYE_OUT, L_EYE_IN)),
+            openness(x, y, R_EYE_UP, R_EYE_DOWN, R_EYE_OUT, R_EYE_IN),
+            openness(x, y, L_EYE_UP, L_EYE_DOWN, L_EYE_OUT, L_EYE_IN),
         };
+    }
+
+    /** An eye that can't be measured counts as open, so broken data never looks like a blink. */
+    private static float openness(float[] x, float[] y, int up, int down, int out, int in) {
+        if (!has(x, y, up) || !has(x, y, down) || !has(x, y, out) || !has(x, y, in)) return 0.3f;
+        float w = dist(x, y, out, in);
+        return w < 1e-6f ? 0.3f : dist(x, y, up, down) / w;
     }
 
     /**
@@ -70,9 +98,9 @@ public final class Face {
      * blendshapes when given (more reliable), else the eyelid gap.
      */
     public static float[] blinkScores(float[] x, float[] y, Map<String, Float> blend) {
-        if (blend != null && blend.containsKey("eyeBlinkRight") && blend.containsKey("eyeBlinkLeft")) {
-            return new float[] {blend.get("eyeBlinkRight"), blend.get("eyeBlinkLeft")};
-        }
+        Float r = blend == null ? null : blend.get("eyeBlinkRight");
+        Float l = blend == null ? null : blend.get("eyeBlinkLeft");
+        if (r != null && l != null && finite(r) && finite(l)) return new float[] {r, l};
         float[] o = eyeOpenness(x, y);
         return new float[] {clamp01((0.28f - o[0]) / 0.20f), clamp01((0.28f - o[1]) / 0.20f)};
     }
@@ -80,7 +108,7 @@ public final class Face {
     public static float blend(Map<String, Float> blend, String name) {
         if (blend == null) return 0f;
         Float v = blend.get(name);
-        return v == null ? 0f : v;
+        return v == null || !finite(v) ? 0f : v;
     }
 
     private static float dist(float[] x, float[] y, int i, int j) {
