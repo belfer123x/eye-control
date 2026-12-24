@@ -72,7 +72,7 @@ public class FaceTracker {
         /** Short Hebrew text. Once per problem, not once per frame. */
         void onError(String message);
 
-        /** The problem from the last onError is gone: frames arrive again. */
+        /** The problem from the last onError is gone: frames arrive again. Any thread. */
         default void onRecovered() {
         }
     }
@@ -128,6 +128,7 @@ public class FaceTracker {
         private LiveData<CameraState> cameraState;
         private long waitFrom, nextRetry;
         private boolean cameraReported;
+        private int busyTries;
 
         // worker thread only: the model is created, used and closed on one thread
         private FaceLandmarker landmarker;
@@ -257,6 +258,7 @@ public class FaceTracker {
             long last = lastFrameMs;
             if (last >= waitFrom && now - last < STALL_MS) {
                 nextRetry = 0;
+                busyTries = 0;
                 if (cameraReported) {
                     cameraReported = false;
                     synchronized (lock) {
@@ -273,7 +275,8 @@ public class FaceTracker {
             }
             nextRetry = now + RETRY_MS;
             // Waiting for another app to let go: CameraX opens the camera again by itself.
-            if (s != null && s.getType() == CameraState.Type.PENDING_OPEN) return;
+            // Still, every third time try anyway: without the camera there is no way to control the phone.
+            if (isBusy(s) && ++busyTries % 3 != 0) return;
             try {
                 unbind();
                 bind();
@@ -281,6 +284,13 @@ public class FaceTracker {
                 Log.w(TAG, "camera did not open again", e);
             }
             nextRetry = now + RETRY_MS;
+        }
+
+        private boolean isBusy(CameraState s) {
+            if (s == null) return false;
+            int code = s.getError() == null ? 0 : s.getError().getCode();
+            return s.getType() == CameraState.Type.PENDING_OPEN || code == CameraState.ERROR_CAMERA_IN_USE
+                    || code == CameraState.ERROR_MAX_CAMERAS_IN_USE;
         }
 
         private String cameraText(Exception e) {
@@ -291,19 +301,14 @@ public class FaceTracker {
         }
 
         private String stateText(CameraState s) {
+            if (isBusy(s)) return "המצלמה בשימוש באפליקציה אחרת";
             int code = s == null || s.getError() == null ? 0 : s.getError().getCode();
             switch (code) {
-                case CameraState.ERROR_CAMERA_IN_USE:
-                case CameraState.ERROR_MAX_CAMERAS_IN_USE:
-                    return "המצלמה בשימוש באפליקציה אחרת";
                 case CameraState.ERROR_CAMERA_DISABLED:
                     return "המצלמה חסומה בהגדרות הטלפון";
                 case CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED:
                     return "מצב נא לא להפריע חוסם את המצלמה";
                 default:
-                    if (s != null && s.getType() == CameraState.Type.PENDING_OPEN) {
-                        return "המצלמה בשימוש באפליקציה אחרת";
-                    }
                     return "אין תמונה מהמצלמה. מתבצע ניסיון נוסף";
             }
         }
