@@ -102,6 +102,15 @@ public final class TextEdit {
         return (a > from ? "…" : "") + t.substring(a, s.end) + "|" + t.substring(s.end, b) + (b < to ? "…" : "");
     }
 
+    /** Only dots: a hidden password, also when the app doesn't say so. Never write such text back. */
+    public static boolean isMasked(CharSequence text) {
+        if (text == null || text.length() == 0) return false;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) != '\u2022' && text.charAt(i) != '\u25CF') return false;
+        }
+        return true;
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static State cut(State s, int from) {

@@ -199,7 +199,7 @@ public class KeyboardOverlay {
     private static String problemWith(AccessibilityNodeInfo field) {
         if (field == null) return "קודם לוחצים על המקום שבו רוצים לכתוב";
         // Only dots can be read here. Writing them back would erase the real password.
-        if (field.isPassword()) return "סיסמה: קודם לוחצים על \"הצגת סיסמה\" בשדה";
+        if (field.isPassword() || (!field.isShowingHintText() && TextEdit.isMasked(field.getText()))) return "סיסמה: קודם לוחצים על \"הצגת סיסמה\" בשדה";
         CharSequence t = field.getText();
         if (t != null && t.length() > MAX_TEXT) return "הטקסט ארוך מדי להקלדה כאן";
         return null;

@@ -213,6 +213,16 @@ public class KeyboardTest {
     }
 
     @Test
+    public void hiddenPasswordIsRecognized() {
+        assertTrue(TextEdit.isMasked("\u2022\u2022\u2022"));
+        assertTrue(TextEdit.isMasked("\u25CF"));
+        assertFalse(TextEdit.isMasked("\u2022 milk"));
+        assertFalse(TextEdit.isMasked("*"));
+        assertFalse(TextEdit.isMasked(""));
+        assertFalse(TextEdit.isMasked(null));
+    }
+
+    @Test
     public void previewShowsTextNearTheCursor() {
         assertEquals("|", TextEdit.preview(state("|"), 20));
         assertEquals("ab|c", TextEdit.preview(state("ab|c"), 20));
