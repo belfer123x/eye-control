@@ -643,12 +643,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case PAUSED:
+                beep(ToneGenerator.TONE_PROP_BEEP2);
                 longPressNext = false;
                 if (panels.content() == menu) panels.close();
                 status(runningText());
                 break;
             case RESUMED:
-                beep(a.type == Controller.ActionType.PAUSED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_ACK);
+                beep(ToneGenerator.TONE_PROP_ACK);
                 status(runningText());
                 break;
             case CENTERED:
