@@ -197,6 +197,12 @@ public class Controller {
         lastBlinkScores = bs;
         List<BlinkDetector.Event> blinkEvents = blink.update(t, bs[0], bs[1]); // always: it also learns the eyes
 
+        // Long close = pause / resume, also while centering.
+        if (!calibrator.isRunning() && blinkEvents.contains(BlinkDetector.Event.TOGGLE_PAUSE)) {
+            paused = !paused;
+            o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
+        }
+
         // 1. Centering: wait for the head to get there, then average a few frames.
         if (centerLeft > 0) {
             if (calibrator.isRunning()) calibrator.begin(t); // its dots come after this
@@ -250,12 +256,9 @@ public class Controller {
             return finish(o);
         }
 
-        // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
+        // 3. Blinks -> click / long press. Taps go where the cursor is shown.
         for (BlinkDetector.Event e : blinkEvents) {
-            if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
-                paused = !paused;
-                o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
-            } else if (!paused && config.blinkClicks) {
+            if (e != BlinkDetector.Event.TOGGLE_PAUSE && !paused && config.blinkClicks) {
                 o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
                 dwell.disarm(); // this spot was just clicked
             }

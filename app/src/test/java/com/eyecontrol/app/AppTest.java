@@ -243,6 +243,78 @@ public class AppTest {
         assertTrue(status(), status().startsWith("שגיאה"));
     }
 
+    private boolean keepsScreenOn() {
+        org.robolectric.shadows.ShadowWindowManagerImpl wm = org.robolectric.shadow.api.Shadow.extract(
+                service.getSystemService(android.view.WindowManager.class));
+        for (View v : wm.getViews()) {
+            int flags = ((android.view.WindowManager.LayoutParams) v.getLayoutParams()).flags;
+            if ((flags & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) return true;
+        }
+        return false;
+    }
+
+    @Test
+    public void screenStaysOnWhileSomeoneIsLooking() {
+        // nobody touches the screen, and without hands you can't wake the phone again
+        service.startControl();
+        look(1.5, 0, 0, 0.05f);
+        assertTrue(keepsScreenOn());
+        noFace(30);
+        assertTrue("looked away for a moment", keepsScreenOn());
+        noFace(40);
+        assertFalse("nobody there: let the phone sleep", keepsScreenOn());
+        look(0.5, 0, 0, 0.05f);
+        assertTrue(keepsScreenOn());
+    }
+
+    @Test
+    public void saysSoWhenAnotherAppTakesTheCamera() {
+        service.startControl();
+        look(1.5, 0, 0, 0.05f);
+        for (int i = 0; i < 150; i++) tick(); // 5 s without a single frame, like in a video call
+        assertTrue(status(), status().startsWith("אין תמונה מהמצלמה"));
+        look(0.5, 0, 0, 0.05f);
+        assertTrue(status(), status().startsWith("פועל"));
+    }
+
+    private static android.view.accessibility.AccessibilityWindowInfo window(int type, android.graphics.Rect bounds,
+            android.graphics.Rect... buttons) {
+        android.view.accessibility.AccessibilityNodeInfo root = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        root.setVisibleToUser(true);
+        root.setBoundsInScreen(bounds);
+        for (android.graphics.Rect b : buttons) {
+            android.view.accessibility.AccessibilityNodeInfo n = android.view.accessibility.AccessibilityNodeInfo.obtain();
+            n.setVisibleToUser(true);
+            n.setClickable(true);
+            n.setBoundsInScreen(b);
+            shadowOf(root).addChild(n);
+        }
+        android.view.accessibility.AccessibilityWindowInfo w = android.view.accessibility.AccessibilityWindowInfo.obtain();
+        shadowOf(w).setType(type);
+        shadowOf(w).setBoundsInScreen(bounds);
+        shadowOf(w).setRoot(root);
+        return w;
+    }
+
+    @Test
+    public void magnetIgnoresButtonsHiddenUnderADialogOrKeyboard() {
+        android.graphics.Rect ok = new android.graphics.Rect(500, 1100, 700, 1200);
+        android.graphics.Rect key = new android.graphics.Rect(0, 1800, 100, 1900);
+        android.graphics.Rect top = new android.graphics.Rect(0, 100, 200, 200);
+        android.graphics.Rect underDialog = new android.graphics.Rect(300, 1000, 500, 1080);
+        android.graphics.Rect underKeyboard = new android.graphics.Rect(400, 1900, 600, 2000);
+        int app = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION;
+        // front to back, like Android gives them
+        shadowOf(service).setWindows(List.of(
+                window(android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+                        new android.graphics.Rect(0, 1700, 1080, 2340), key),
+                window(app, new android.graphics.Rect(200, 800, 880, 1300), ok),
+                window(app, new android.graphics.Rect(0, 0, 1080, 2340), top, underDialog, underKeyboard)));
+        List<String> found = new ArrayList<>();
+        for (float[] r : service.findButtons()) found.add((int) r[0] + "," + (int) r[1]);
+        assertEquals(List.of("0,1800", "500,1100", "0,100"), found);
+    }
+
     // ---------------------------------------------------------------- screen
 
     private static TextView find(View v, String text) {

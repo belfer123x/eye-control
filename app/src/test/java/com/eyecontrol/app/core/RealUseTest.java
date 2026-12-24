@@ -244,6 +244,58 @@ public class RealUseTest {
         assertEquals(W / 2f, s.last.y, 30);
     }
 
+    @Test
+    public void closingTheEyesToPauseWorksWhileCentering() {
+        Sim s = started(new Controller.Config());
+        s.run(1.2, 0, 0, SHUT);
+        s.c.requestCenter(); // for example the screen rotated just then
+        s.run(0.6, 0, 0, SHUT);
+        s.run(1.5, 0, 0, OPEN);
+        assertTrue(s.types().toString(), s.c.isPaused());
+    }
+
+    /** Whatever comes in, the cursor and the taps stay on the screen. */
+    @Test
+    public void nothingEverLeavesTheScreen() {
+        for (int seed = 0; seed < 200; seed++) {
+            java.util.Random r = new java.util.Random(seed);
+            Controller.Config cfg = new Controller.Config();
+            Controller c = new Controller(cfg);
+            double t = 0;
+            int w = W, h = H;
+            List<float[]> buttons = new ArrayList<>();
+            for (int i = 0; i < 1500; i++) {
+                int dice = r.nextInt(400);
+                if (dice == 0) { int k = w; w = h; h = k; }
+                if (dice == 1) c.requestCenter();
+                if (dice == 2) c.startCalibration(t);
+                if (dice == 3) t += r.nextDouble() * 5;
+                if (dice == 4) cfg.smoothing = r.nextFloat();
+                if (dice == 5) cfg.sensitivity = 0.4f + 2 * r.nextFloat();
+                if (dice == 6) { cfg.dwellClicks = r.nextBoolean(); cfg.useEyes = r.nextBoolean(); }
+                if (dice == 7) cfg.snapStrength = r.nextFloat();
+                if (dice < 12) { // buttons may hang over the edge
+                    buttons = new ArrayList<>();
+                    for (int k = r.nextInt(8); k > 0; k--) {
+                        float l = r.nextInt(w) - 60, y = r.nextInt(h) - 60;
+                        buttons.add(new float[] {l, y, l + 5 + r.nextInt(300), y + 5 + r.nextInt(300)});
+                    }
+                    c.snapper.setTargets(buttons);
+                }
+                SyntheticFace f = dice == 13 ? new SyntheticFace(90, 90, 5, 5, 0)
+                        : SyntheticFace.head(r.nextGaussian() * 15, r.nextGaussian() * 15);
+                if (dice == 14) { java.util.Arrays.fill(f.x, 0); java.util.Arrays.fill(f.y, 0); }
+                Controller.Output o = c.update(t, f.x, f.y, dice == 15 ? null : eyes(r.nextFloat()), w, h);
+                assertTrue("seed " + seed + ": " + o.x + "," + o.y, o.x >= 0 && o.x < w && o.y >= 0 && o.y < h);
+                assertTrue(o.progress >= 0 && o.progress <= 1);
+                for (Controller.Action a : o.actions) {
+                    assertTrue("seed " + seed + ": " + a, a.x >= 0 && a.x < w && a.y >= 0 && a.y < h);
+                }
+                t += 0.02 + r.nextDouble() * 0.05;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- magnet
 
     @Test

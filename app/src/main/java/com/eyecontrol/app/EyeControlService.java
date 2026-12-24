@@ -67,6 +67,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final String ACTION_STOP = "com.eyecontrol.app.STOP";
     private static final String ACTION_CENTER = "com.eyecontrol.app.CENTER";
     private static final int MAX_NODES = 600;
+    /** No frame at all for this long = another app has the camera (a video call). */
+    private static final long NO_FRAMES_MS = 4000;
+    /** Keep the screen on until this long after the last face. */
+    private static final long SCREEN_ON_MS = 60_000;
 
     private static volatile EyeControlService instance;
     private static StatusListener statusListener;
@@ -81,7 +85,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private WindowManager.LayoutParams cursorParams, targetParams;
     private int cursorSize, targetSize;
     private boolean running;
-    private long lastFaceMs, lastLiveMs;
+    private long lastFaceMs, lastFrameMs, lastLiveMs;
     private boolean faceLost; // the status says there is no face
     private String lastStatus = "מוכן";
     private int rotation;
@@ -120,12 +124,19 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
     };
 
-    private final Runnable periodicScan = new Runnable() {
+    private final Runnable everySecond = new Runnable() {
         @Override
         public void run() {
             if (!running) return;
-            requestScan();
-            main.postDelayed(this, 1000); // some apps change without telling us
+            requestScan(); // some apps change without telling us
+            long now = SystemClock.uptimeMillis();
+            if (!faceLost && now - lastFrameMs > NO_FRAMES_MS) {
+                faceLost = true;
+                cursor.set(CursorView.State.NO_FACE, 0f);
+                status("אין תמונה מהמצלמה. אולי אפליקציה אחרת משתמשת בה");
+            }
+            if (now - lastFaceMs > SCREEN_ON_MS) keepScreenOn(false);
+            main.postDelayed(this, 1000);
         }
     };
 
@@ -216,13 +227,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         running = true;
         faceLost = false;
-        lastFaceMs = SystemClock.uptimeMillis();
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
         rotation = display().getRotation();
         DisplayManager dm = getSystemService(DisplayManager.class);
         dm.registerDisplayListener(displayListener, main);
         tracker = createTracker(rotation);
         tracker.start();
-        main.post(periodicScan);
+        main.post(everySecond);
         status("פועל: הסתכלו ישר על מרכז המסך");
     }
 
@@ -239,7 +250,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void stopControl() {
         if (!running) return;
         running = false;
-        main.removeCallbacks(periodicScan);
+        main.removeCallbacks(everySecond);
         getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (tracker != null) tracker.stop();
         tracker = null;
@@ -376,6 +387,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (cursor != null && cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
     }
 
+    /**
+     * Android turns the screen off when nobody touches it, and someone who
+     * can't touch it can't turn it on again. So it stays on while a face is there.
+     */
+    private void keepScreenOn(boolean on) {
+        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        if (cursor == null || on == ((cursorParams.flags & flag) != 0)) return;
+        cursorParams.flags ^= flag;
+        if (cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
+    }
+
     /** Full screen size in pixels for the current rotation (same coordinates as gestures). */
     @SuppressWarnings("deprecation")
     private int[] screenSize() {
@@ -404,11 +426,12 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Clickable things on screen, as {left, top, right, bottom} in screen pixels. */
     @SuppressWarnings("deprecation")
-    private List<float[]> findButtons() {
+    List<float[]> findButtons() {
         List<float[]> out = new ArrayList<>();
         int[] s = screenSize();
         float maxArea = 0.35f * s[0] * s[1];
         Rect r = new Rect();
+        List<Rect> above = new ArrayList<>(); // dialogs and the keyboard: what is under them can't be tapped
         try {
             for (AccessibilityWindowInfo w : getWindows()) {
                 if (w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
@@ -424,7 +447,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                             && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable())) {
                         n.getBoundsInScreen(r);
                         float area = (float) r.width() * r.height();
-                        if (r.width() > 4 && r.height() > 4 && area < maxArea) {
+                        if (r.width() > 4 && r.height() > 4 && area < maxArea && !covered(r, above)) {
                             out.add(new float[] {r.left, r.top, r.right, r.bottom});
                         }
                     }
@@ -433,11 +456,23 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                         if (c != null) queue.add(c);
                     }
                 }
+                // getWindows() goes from front to back. System windows are skipped: some are see-through.
+                if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                        || w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    Rect b = new Rect();
+                    w.getBoundsInScreen(b);
+                    above.add(b);
+                }
             }
         } catch (Exception ignored) {
             // windows can vanish while we look: just use what we found
         }
         return out;
+    }
+
+    private static boolean covered(Rect button, List<Rect> above) {
+        for (Rect a : above) if (a.contains(button.centerX(), button.centerY())) return true;
+        return false;
     }
 
     // ------------------------------------------------------------ camera results
@@ -451,6 +486,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onNoFace(long timeMs) {
         main.post(() -> {
             if (!running || controller == null) return;
+            lastFrameMs = SystemClock.uptimeMillis();
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
             if (!faceLost && SystemClock.uptimeMillis() - lastFaceMs > 1500) {
                 faceLost = true;
@@ -469,7 +505,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
-        lastFaceMs = SystemClock.uptimeMillis();
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
+        keepScreenOn(true);
         if (faceLost) {
             faceLost = false;
             status(runningText());
