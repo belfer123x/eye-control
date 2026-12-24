@@ -1,5 +1,7 @@
 package com.eyecontrol.app.core;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
@@ -59,9 +61,9 @@ public class Recording {
         }
     }
 
-    /** Older lines are dropped, first by time and in any case by number. */
-    public double maxSeconds = 300;
-    public int maxLines = 20000;
+    /** Older lines are dropped, first by time and in any case by number. A trial takes up to 20 minutes. */
+    public double maxSeconds = 1200;
+    public int maxLines = 40000;
     private final ArrayDeque<Line> lines = new ArrayDeque<>();
     private String lastConfig = "", droppedConfig;
     private int dropped;
@@ -123,14 +125,24 @@ public class Recording {
 
     /** The whole log as text. */
     public String text() {
-        StringBuilder b = new StringBuilder(MAGIC).append("\ndropped ").append(dropped).append("\npoints");
-        for (int p : POINTS) b.append(' ').append(p);
-        b.append("\nblend");
-        for (String s : BLEND) b.append(' ').append(s);
-        b.append('\n');
-        if (droppedConfig != null) b.append(droppedConfig).append('\n');
-        for (Line l : lines) b.append(l.text).append('\n');
+        StringBuilder b = new StringBuilder();
+        try {
+            writeTo(b);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e); // memory doesn't fail like a file
+        }
         return b.toString();
+    }
+
+    /** Line by line: a whole trial in one String could be too much for a small phone. */
+    public void writeTo(Appendable out) throws IOException {
+        out.append(MAGIC).append("\ndropped ").append(String.valueOf(dropped)).append("\npoints");
+        for (int p : POINTS) out.append(' ').append(String.valueOf(p));
+        out.append("\nblend");
+        for (String s : BLEND) out.append(' ').append(s);
+        out.append('\n');
+        if (droppedConfig != null) out.append(droppedConfig).append('\n');
+        for (Line l : lines) out.append(l.text).append('\n');
     }
 
     // ------------------------------------------------------------ reading

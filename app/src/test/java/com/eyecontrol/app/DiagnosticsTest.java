@@ -27,6 +27,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
@@ -48,7 +49,7 @@ public class DiagnosticsTest {
         service = controller.get();
         service.connect();
         DiagnosticsView.log = new Recording();
-        DiagnosticsView.ownScreen = false;
+        DiagnosticsView.ownScreen = null;
     }
 
     @After
@@ -94,7 +95,7 @@ public class DiagnosticsTest {
         service.startControl();
         look(1.5, 0, 0, 0.05f);
         assertTrue(service.startLog());
-        DiagnosticsView.ownScreen = true;
+        DiagnosticsView.focus(this, true);
         look(1.5, 0, 0, 0.05f);
         look(1, 3, 1, 0.05f);
         look(0.6, 3, 1, 0.9f);
@@ -130,6 +131,35 @@ public class DiagnosticsTest {
         for (String line : text.split("\n")) {
             if (line.startsWith("f ")) assertTrue(line, line.split(" ")[4].equals("null"));
         }
+    }
+
+    private static boolean lastFrameHasPositions() {
+        String[] lines = DiagnosticsView.log.text().split("\n");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].startsWith("f ")) return !lines[i].split(" ")[4].equals("null");
+        }
+        throw new AssertionError("no frame in the log");
+    }
+
+    /** The practice screen tells the most about the cursor, and nothing is typed there. */
+    @Test
+    public void positionsAreKeptInPracticeToo() {
+        service.startControl();
+        ActivityController<MainActivity> home = Robolectric.buildActivity(MainActivity.class).setup();
+        home.windowFocusChanged(true);
+        assertTrue(service.startLog());
+        look(1.5, 0, 0, 0.05f);
+        assertTrue("main screen", lastFrameHasPositions());
+
+        ActivityController<PracticeActivity> practice = Robolectric.buildActivity(PracticeActivity.class).setup();
+        practice.windowFocusChanged(true); // older Androids tell the new screen first
+        home.windowFocusChanged(false);
+        look(0.1, 0, 0, 0.05f);
+        assertTrue("practice", lastFrameHasPositions());
+
+        practice.windowFocusChanged(false);
+        look(0.1, 0, 0, 0.05f);
+        assertFalse("another app", lastFrameHasPositions());
     }
 
     @Test

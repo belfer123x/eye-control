@@ -161,6 +161,17 @@ public class RecordingTest {
         assertEquals(words(r.recorded, 0, 1), words(r.replayed, 0, 1));
     }
 
+    /** docs/ROADMAP.md asks for a trial of up to 20 minutes, and the cursor comes first in it. */
+    @Test
+    public void aWholeTrialIsKept() {
+        Session s = new Session();
+        s.rest(20 * 60 - 1);
+        assertTrue("kept " + s.rec.seconds(), s.rec.seconds() > 20 * 60 - 2);
+        String text = s.rec.text();
+        assertTrue(text.contains("\ndropped 0\n"));
+        assertTrue("characters in memory: " + text.length(), text.length() < 16_000_000);
+    }
+
     @Test
     public void onlyTheLastMinutesAreKept() {
         Session s = new Session();

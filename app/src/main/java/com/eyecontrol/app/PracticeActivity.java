@@ -108,8 +108,16 @@ public class PracticeActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        DiagnosticsView.focus(this, false);
         EyeControlService.setStatusListener(null);
         if (practice != null) showSummary(null); // a call came in: keep what we have
+    }
+
+    /** Nothing is typed here, so the test log may keep where the cursor is. */
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        DiagnosticsView.focus(this, has);
     }
 
     // ------------------------------------------------------------ the three pages
@@ -124,7 +132,7 @@ public class PracticeActivity extends Activity {
         frame.removeAllViews();
         field = new Field(this);
         field.setLayoutDirection(View.LAYOUT_DIRECTION_LTR); // places are measured from the left
-        hint = text("לכוון את הסמן לעיגול ולעצום את שתי העיניים עד שהטבעת מתמלאת. "
+        hint = text("לכוון את הסמן לעיגול, לעצום את שתי העיניים עד הצליל הקצר ולפתוח. "
                 + "כאן אפשר לטעות: שום דבר לא נשלח ולא נמחק.", 15);
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         hp.topMargin = dp(72);

@@ -46,6 +46,7 @@ import com.eyecontrol.app.core.Panel;
 import com.eyecontrol.app.core.Recording;
 import com.eyecontrol.app.core.Swipe;
 
+import java.lang.reflect.Field;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -400,9 +401,26 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
-        // Android animates every move of a window by default, so the cursor would trail behind the head.
-        if (Build.VERSION.SDK_INT >= 34) p.setCanPlayMoveAnimation(false);
+        noMoveAnimation(p);
         return p;
+    }
+
+    /**
+     * Android animates every move of a window by default, so the cursor would trail behind the head.
+     * There is a method for it since Android 14. Before that it is a flag that apps may set but that
+     * isn't in the SDK (@UnsupportedAppUsage).
+     */
+    private static void noMoveAnimation(WindowManager.LayoutParams p) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            p.setCanPlayMoveAnimation(false);
+            return;
+        }
+        try {
+            Field flags = WindowManager.LayoutParams.class.getField("privateFlags");
+            flags.setInt(p, flags.getInt(p) | 1 << 6); // PRIVATE_FLAG_NO_MOVE_ANIMATION
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // this phone doesn't have it: the cursor works, just less crisply
+        }
     }
 
     private void showCursor() {

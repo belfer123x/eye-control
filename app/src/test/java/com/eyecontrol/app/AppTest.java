@@ -268,6 +268,22 @@ public class AppTest {
         assertTrue(status(), status().startsWith("שגיאה"));
     }
 
+    @Test
+    public void androidDoesNotAnimateTheCursor() throws Exception {
+        // by default the system slides a window to its new place, so the cursor would trail behind the head
+        service.startControl();
+        org.robolectric.shadows.ShadowWindowManagerImpl wm = org.robolectric.shadow.api.Shadow.extract(
+                service.getSystemService(android.view.WindowManager.class));
+        int cursors = 0;
+        for (View v : wm.getViews()) {
+            if (!(v instanceof CursorView)) continue;
+            cursors++;
+            int flags = android.view.WindowManager.LayoutParams.class.getField("privateFlags").getInt(v.getLayoutParams());
+            assertEquals("PRIVATE_FLAG_NO_MOVE_ANIMATION", 1 << 6, flags & 1 << 6);
+        }
+        assertEquals(1, cursors);
+    }
+
     private boolean keepsScreenOn() {
         org.robolectric.shadows.ShadowWindowManagerImpl wm = org.robolectric.shadow.api.Shadow.extract(
                 service.getSystemService(android.view.WindowManager.class));

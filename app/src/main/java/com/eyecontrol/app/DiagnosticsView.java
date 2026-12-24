@@ -20,7 +20,7 @@ import com.eyecontrol.app.core.Recording;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.io.Writer;
 import java.nio.file.Files;
 import java.util.Map;
 
@@ -34,8 +34,8 @@ public class DiagnosticsView extends LinearLayout {
     static Recording log = new Recording();
     private static View sign; // shown over every app while the log is on
     private static WindowManager wm;
-    /** One of our own screens has the focus. Only then may the log keep positions (see Recording). */
-    static boolean ownScreen;
+    /** The one of our own screens that has the focus, or null. Only then may the log keep positions (see Recording). */
+    static Object ownScreen;
 
     private final TextView state;
     private final Button toggle;
@@ -75,7 +75,7 @@ public class DiagnosticsView extends LinearLayout {
     /** @param keyboard a keyboard of ours may be open: where the cursor is would tell what is typed */
     static void frame(long timeMs, float[] x, float[] y, Map<String, Float> blend, int[] screen,
                       Controller.Config config, Controller c, Controller.Output o, boolean keyboard) {
-        if (isOn()) log.frame(timeMs / 1000.0, x, y, blend, screen[0], screen[1], ownScreen && !keyboard, config,
+        if (isOn()) log.frame(timeMs / 1000.0, x, y, blend, screen[0], screen[1], ownScreen != null && !keyboard, config,
                 c.blink.levels(), o, SystemClock.uptimeMillis() - timeMs);
     }
 
@@ -85,6 +85,12 @@ public class DiagnosticsView extends LinearLayout {
 
     static void command(double t, String what) {
         if (isOn()) log.command(t, what);
+    }
+
+    /** From each of our screens. Older Androids tell the new screen first, and only then the one that lost the focus. */
+    static void focus(Object screen, boolean has) {
+        if (has) ownScreen = screen;
+        else if (ownScreen == screen) ownScreen = null;
     }
 
     // ------------------------------------------------------------ on the main screen
@@ -122,7 +128,7 @@ public class DiagnosticsView extends LinearLayout {
         }));
         TextView help = new TextView(a);
         help.setText("עוזר לכוונן את האפליקציה אחרי ניסיון ראשון. נשמר רק בטלפון, ויוצא ממנו רק אם בוחרים לשתף."
-                + " נשמרות 5 הדקות האחרונות. מקום הסמן נשמר רק כשהמסך הזה פתוח, ולא באפליקציות אחרות.");
+                + " נשמרות 20 הדקות האחרונות. מקום הסמן נשמר רק במסך הזה ובתרגול, ולא באפליקציות אחרות.");
         addView(help);
         showState();
     }
@@ -155,7 +161,9 @@ public class DiagnosticsView extends LinearLayout {
             try {
                 File f = file();
                 f.getParentFile().mkdirs();
-                Files.write(f.toPath(), log.text().getBytes(StandardCharsets.UTF_8));
+                try (Writer w = Files.newBufferedWriter(f.toPath())) { // UTF-8
+                    log.writeTo(w);
+                }
                 Uri uri = FileProvider.getUriForFile(a, a.getPackageName() + ".files", f);
                 Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -176,13 +184,13 @@ public class DiagnosticsView extends LinearLayout {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(tick);
-        ownScreen = false;
+        focus(this, false);
         super.onDetachedFromWindow();
     }
 
     @Override
     public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
-        ownScreen = has;
+        focus(this, has);
     }
 }
