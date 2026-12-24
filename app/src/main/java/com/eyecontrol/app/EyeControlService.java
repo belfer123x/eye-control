@@ -17,7 +17,6 @@ import android.content.res.Configuration;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
-import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
@@ -30,8 +29,6 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -43,7 +40,6 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.eyecontrol.app.core.ActionMenu;
 import com.eyecontrol.app.core.Controller;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -70,7 +66,6 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final int NOTIFICATION_ID = 1;
     private static final String ACTION_STOP = "com.eyecontrol.app.STOP";
     private static final String ACTION_CENTER = "com.eyecontrol.app.CENTER";
-    private static final int MAX_NODES = 600;
     private static final String TAG = "EyeControlService";
     private static final long NO_FACE_MS = 1500;       // then say "no face"
     private static final long KEEP_ON_MS = 60_000;     // no face for this long: the screen may turn off
@@ -104,7 +99,6 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
     private Handler scanHandler;
-    private volatile boolean scanQueued;
 
     private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
@@ -529,54 +523,27 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     // ------------------------------------------------------------ buttons for the magnet
 
-    private void requestScan() {
-        if (scanHandler == null || scanQueued || !config.snap) return;
-        scanQueued = true;
-        scanHandler.postDelayed(() -> {
-            scanQueued = false;
-            List<float[]> rects = findButtons();
-            main.post(() -> {
-                if (controller != null) controller.snapper.setTargets(menuTargets(rects));
-            });
-        }, 250);
-    }
+    private ButtonScanner scanner;
 
-    /** Clickable things on screen, as {left, top, right, bottom} in screen pixels. */
-    @SuppressWarnings("deprecation")
-    private List<float[]> findButtons() {
-        List<float[]> out = new ArrayList<>();
-        int[] s = screenSize();
-        float maxArea = 0.35f * s[0] * s[1];
-        Rect r = new Rect();
-        try {
-            for (AccessibilityWindowInfo w : getWindows()) {
-                if (w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
-                AccessibilityNodeInfo root = w.getRoot();
-                if (root == null) continue;
-                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-                queue.add(root);
-                int seen = 0;
-                while (!queue.isEmpty() && seen++ < MAX_NODES) {
-                    AccessibilityNodeInfo n = queue.poll();
-                    if (n == null) continue;
-                    if (n.isVisibleToUser()
-                            && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable())) {
-                        n.getBoundsInScreen(r);
-                        float area = (float) r.width() * r.height();
-                        if (r.width() > 4 && r.height() > 4 && area < maxArea) {
-                            out.add(new float[] {r.left, r.top, r.right, r.bottom});
-                        }
-                    }
-                    for (int i = 0; i < n.getChildCount(); i++) {
-                        AccessibilityNodeInfo c = n.getChild(i);
-                        if (c != null) queue.add(c);
-                    }
-                }
+    private void requestScan() {
+        if (scanHandler == null || !config.snap) return;
+        if (scanner == null) scanner = new ButtonScanner(this, main, scanHandler, new ButtonScanner.Host() {
+            @Override
+            public boolean wantsButtons() {
+                return running && config.snap;
             }
-        } catch (Exception ignored) {
-            // windows can vanish while we look: just use what we found
-        }
-        return out;
+
+            @Override
+            public void onButtons(List<float[]> rects) {
+                if (controller != null) controller.snapper.setTargets(menuTargets(rects));
+            }
+
+            @Override
+            public int[] screenSize() {
+                return EyeControlService.this.screenSize();
+            }
+        });
+        scanner.request();
     }
 
     // ------------------------------------------------------------ camera results
