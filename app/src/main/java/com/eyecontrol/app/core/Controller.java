@@ -1,6 +1,7 @@
 package com.eyecontrol.app.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -83,6 +84,11 @@ public class Controller {
     /** Map slightly past the screen so edges and corners are reached before the head's limit. */
     static final float REACH = 1.15f;
     static final int CENTER_FRAMES = 10;
+    /** Centering waits for a still head (yaw/pitch spread over the frames, ~3 degrees) and open eyes, but not longer than this. */
+    static final float CENTER_STILL = 0.025f;
+    static final double CENTER_MAX_SECONDS = 3.0;
+    /** No frames for this long = the face was lost: start over whatever was in progress. */
+    static final double MAX_GAP = 0.4;
 
     public final Config config;
     public final BlinkDetector blink = new BlinkDetector();
@@ -90,14 +96,18 @@ public class Controller {
     private final HoldGesture mouth = new HoldGesture(0.45f, 0.25f, 0.35, 0.9);
     private final HoldGesture brows = new HoldGesture(0.60f, 0.35f, 0.35, 0.9);
     private final Calibrator calibrator = new Calibrator();
-    private DwellClicker dwell;
+    private final DwellClicker dwell;
     private OneEuroFilter fx, fy;
     private Stabilizer stabilizer;
     private double appliedSmoothing = -1;
 
     private boolean paused;
-    private int centerLeft = CENTER_FRAMES;
-    private float[] sum = new float[4];
+    private boolean centering = true;
+    private final float[][] centerFrames = new float[CENTER_FRAMES][]; // last good frames {yaw, pitch, gx, gy}
+    private int centerCount;
+    private double centerStart = Double.NaN;
+    private double lastT = Double.NaN;
+    private int lastW, lastH;
     private float yaw0, pitch0, gx0, gy0;
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
@@ -105,6 +115,7 @@ public class Controller {
 
     public Controller(Config config) {
         this.config = config;
+        dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
         resetFilters();
     }
 
@@ -113,17 +124,30 @@ public class Controller {
         fx = new OneEuroFilter(config.minCutoff(), 0.01);
         fy = new OneEuroFilter(config.minCutoff(), 0.01);
         stabilizer = new Stabilizer(config.deadZonePx);
-        dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
+    }
+
+    /** After a pause, centering etc.: nothing that began before may still fire. */
+    private void restartGestures() {
+        mouth.reset();
+        brows.reset();
+        dwell.disarm();
     }
 
     /** Look straight at the middle of the screen; the next frames become the new center. */
     public void requestCenter() {
-        centerLeft = CENTER_FRAMES;
-        sum = new float[4];
+        if (calibrator.isRunning()) return; // it ends with centering anyway, and this would spoil its dots
+        beginCenter();
+    }
+
+    private void beginCenter() {
+        centering = true;
+        centerCount = 0;
+        centerStart = Double.NaN;
     }
 
     /** Start the 5-dot calibration (needs a face). */
     public void startCalibration(double t) {
+        centering = false; // the calibration ends with centering
         calibrator.begin(t);
     }
 
@@ -136,7 +160,11 @@ public class Controller {
     }
 
     public void setPaused(boolean p) {
+        if (p == paused) return;
         paused = p;
+        blink.reset();
+        resetFilters();
+        restartGestures();
     }
 
     public float[] lastBlinkScores() {
@@ -145,12 +173,42 @@ public class Controller {
 
     /** Call when the camera sees no face this frame. */
     public Output noFace(int screenW, int screenH) {
+        fitScreen(screenW, screenH);
         Output o = new Output();
         o.hasFace = false;
-        o.paused = paused;
-        o.x = outX < 0 ? screenW / 2f : outX;
-        o.y = outY < 0 ? screenH / 2f : outY;
-        return o;
+        o.centering = centering;
+        return finish(o);
+    }
+
+    /** First frame: cursor in the middle. Screen turned: same relative place, and nothing from the old layout may fire. */
+    private void fitScreen(int w, int h) {
+        if (w == lastW && h == lastH) return;
+        if (curX < 0) {
+            curX = outX = w / 2f;
+            curY = outY = h / 2f;
+        } else {
+            curX = clamp(curX * w / lastW, 0, w - 1);
+            curY = clamp(curY * h / lastH, 0, h - 1);
+            outX = clamp(outX * w / lastW, 0, w - 1);
+            outY = clamp(outY * h / lastH, 0, h - 1);
+            snapper.setTargets(null); // buttons of the old layout
+            blink.reset();
+            resetFilters();
+            restartGestures();
+        }
+        lastW = w;
+        lastH = h;
+    }
+
+    /** False for a frame that would poison the filters (missing or NaN landmarks). */
+    private static boolean usable(double t, float[] x, float[] y) {
+        return !Double.isNaN(t) && !Double.isInfinite(t) && x != null && y != null
+                && x.length > Face.L_IRIS && y.length > Face.L_IRIS;
+    }
+
+    private static boolean finite(float[] v) {
+        for (float f : v) if (Float.isNaN(f) || Float.isInfinite(f)) return false;
+        return true;
     }
 
     /**
@@ -160,41 +218,52 @@ public class Controller {
      * @param blend MediaPipe blendshape scores by name, or null
      */
     public Output update(double t, float[] x, float[] y, Map<String, Float> blend, int screenW, int screenH) {
+        if (!usable(t, x, y)) return noFace(screenW, screenH);
+        float[] head = Face.head(x, y);
+        float[] gaze = Face.gaze(x, y);
+        float[] bs = Face.blinkScores(x, y, blend);
+        if (!finite(head) || !finite(gaze) || !finite(bs)) return noFace(screenW, screenH);
+
         Output o = new Output();
         o.hasFace = true;
-        if (curX < 0) {
-            curX = outX = screenW / 2f;
-            curY = outY = screenH / 2f;
-        }
+        fitScreen(screenW, screenH);
+        if (Math.abs(t - lastT) > MAX_GAP && centering) beginCenter();
+        lastT = t;
         if (appliedSmoothing != config.smoothing) resetFilters();
         blink.minBlink = config.blinkSeconds;
         blink.winks = config.winkLongPress;
         stabilizer.deadZonePx = config.deadZonePx;
         snapper.strength = config.snap ? config.snapStrength : 0f;
         snapper.radiusPx = config.snapRadiusPx;
-
-        float[] head = Face.head(x, y);
-        float[] gaze = Face.gaze(x, y);
-        float[] bs = Face.blinkScores(x, y, blend);
+        dwell.seconds = config.dwellSeconds;
+        dwell.radiusPx = config.dwellRadiusPx;
+        if (!config.dwellClicks) dwell.disarm(); // switched on later: move first
         lastBlinkScores = bs;
 
-        // 1. Centering: average a few frames of the neutral pose.
-        if (centerLeft > 0) {
-            sum[0] += head[0];
-            sum[1] += head[1];
-            sum[2] += gaze[0];
-            sum[3] += gaze[1];
-            if (--centerLeft == 0) {
-                yaw0 = sum[0] / CENTER_FRAMES;
-                pitch0 = sum[1] / CENTER_FRAMES;
-                gx0 = sum[2] / CENTER_FRAMES;
-                gy0 = sum[3] / CENTER_FRAMES;
+        // 1. Centering: the median of a few frames of the neutral pose (eyes open, head still).
+        if (centering) {
+            blink.update(t, bs[0], bs[1]); // only to skip blinks, no clicks here
+            if (Double.isNaN(centerStart)) centerStart = t;
+            boolean late = t - centerStart >= CENTER_MAX_SECONDS; // always end
+            if (!blink.frozen(t) || (late && centerCount == 0)) {
+                centerFrames[centerCount++ % CENTER_FRAMES] = new float[] {head[0], head[1], gaze[0], gaze[1]};
+            }
+            int n = Math.min(centerCount, CENTER_FRAMES);
+            if (late || (n == CENTER_FRAMES && centerSpread(0) <= CENTER_STILL && centerSpread(1) <= CENTER_STILL)) {
+                yaw0 = centerMedian(0, n);
+                pitch0 = centerMedian(1, n);
+                gx0 = centerMedian(2, n);
+                gy0 = centerMedian(3, n);
+                centering = false;
                 resetFilters();
+                restartGestures();
+                if (blink.frozen(t)) blink.reset(); // eyes closed all along: not a click in the middle
                 curX = outX = screenW / 2f;
                 curY = outY = screenH / 2f;
                 o.actions.add(new Action(ActionType.CENTERED, curX, curY));
+                if (paused) o.actions.add(new Action(ActionType.PAUSED, curX, curY)); // still paused: say so
             }
-            o.centering = centerLeft > 0;
+            o.centering = centering;
             return finish(o);
         }
 
@@ -216,7 +285,7 @@ public class Controller {
                 } else {
                     o.actions.add(new Action(ActionType.CALIBRATION_FAILED, curX, curY));
                 }
-                requestCenter(); // dots done: look at the middle again
+                beginCenter(); // dots done: look at the middle again
             }
             return finish(o);
         }
@@ -225,9 +294,12 @@ public class Controller {
         for (BlinkDetector.Event e : blink.update(t, bs[0], bs[1])) {
             if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
                 paused = !paused;
+                resetFilters();
+                restartGestures();
                 o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
             } else if (!paused && config.blinkClicks) {
                 o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
+                dwell.clicked(curX, curY);
             }
         }
 
@@ -254,6 +326,8 @@ public class Controller {
             if (config.dwellClicks && dwell.update(t, curX, curY)) {
                 o.actions.add(new Action(ActionType.TAP, outX, outY));
             }
+        } else if (!paused) {
+            dwell.hold(t);
         }
 
         // 5. Face gestures -> scroll.
@@ -272,6 +346,24 @@ public class Controller {
         float dwellP = config.dwellClicks && !paused ? dwell.progress(t) : 0f;
         o.progress = Math.max(blinkP, dwellP);
         return finish(o);
+    }
+
+    /** How much value k (0 yaw, 1 pitch) changed over the centering frames. */
+    private float centerSpread(int k) {
+        float lo = Float.MAX_VALUE, hi = -Float.MAX_VALUE;
+        for (float[] f : centerFrames) {
+            lo = Math.min(lo, f[k]);
+            hi = Math.max(hi, f[k]);
+        }
+        return hi - lo;
+    }
+
+    /** Middle value over the centering frames: the end of a head turn doesn't shift the center. */
+    private float centerMedian(int k, int n) {
+        float[] v = new float[n];
+        for (int i = 0; i < n; i++) v[i] = centerFrames[i][k];
+        Arrays.sort(v);
+        return (v[(n - 1) / 2] + v[n / 2]) / 2f;
     }
 
     private Output finish(Output o) {
