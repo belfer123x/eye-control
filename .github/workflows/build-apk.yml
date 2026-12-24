@@ -1,12 +1,14 @@
-# Builds the app on GitHub's servers (they have the Android SDK) every time
-# code is pushed to main. The APK appears in two places:
+# Builds the app on GitHub's servers (they have the Android SDK) and runs all the
+# tests every time code is pushed to main or to an agents/... branch.
+# For main the APK appears in two places:
 #   1. Releases > "latest" > eye-control.apk   (easiest to download on the phone)
 #   2. Actions > the run > Artifacts
+# Other branches only get 2: "latest" is always main.
 name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'agents/**']
   workflow_dispatch:
 
 permissions:

@@ -41,6 +41,13 @@ android {
 
     testOptions {
         unitTests.includeAndroidResources = true
+        // print which test failed and why in the build log (also on GitHub Actions)
+        unitTests.all {
+            testLogging {
+                events 'failed'
+                exceptionFormat 'full'
+            }
+        }
     }
 
     // keep the face model uncompressed so MediaPipe can map it
