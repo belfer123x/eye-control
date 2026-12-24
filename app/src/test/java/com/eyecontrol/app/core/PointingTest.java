@@ -164,4 +164,143 @@ public class PointingTest {
         partial.put("eyeBlinkLeft", Float.NaN);
         assertEquals(Face.blinkScores(ok.x, ok.y, null)[1], Face.blinkScores(ok.x, ok.y, partial)[1], 0f);
     }
+
+    // ---------------------------------------------------------------- Stabilizer
+
+    @Test
+    public void leavingTheDeadZoneDoesNotJump() {
+        Stabilizer st = new Stabilizer(16);
+        st.update(0, 500, 500);
+        float prev = 500, biggest = 0;
+        for (int i = 1; i <= 60; i++) { // slow move, 2 px per frame
+            float x = 500 + i * 2;
+            float p = st.update(i * DT, x, 500)[0];
+            biggest = Math.max(biggest, Math.abs(p - prev));
+            assertTrue("never goes back", p >= prev);
+            prev = p;
+        }
+        assertTrue("biggest step " + biggest, biggest < 10); // was 18: the whole dead zone at once
+        assertEquals("caught up", 620, prev, 0.5f);
+        float[] rest = null;
+        for (int i = 61; i < 120; i++) {
+            float[] p = st.update(i * DT, 620 + (i % 2) * 3, 500);
+            if (!st.isMoving()) {
+                if (rest == null) rest = p;
+                assertEquals("perfectly still", rest[0], p[0], 0f);
+            }
+        }
+        assertNotNull(rest);
+    }
+
+    @Test
+    public void quickMoveIsNotHeldBack() {
+        Stabilizer st = new Stabilizer(16);
+        st.update(0, 500, 500);
+        assertEquals(900, st.update(DT, 900, 500)[0], 16);
+    }
+
+    @Test
+    public void stabilizerIgnoresNaN() {
+        Stabilizer st = new Stabilizer(16);
+        st.update(0, 500, 500);
+        assertEquals(500, st.update(DT, Float.NaN, 500)[0], 0f);
+        assertEquals(500, st.update(Double.NaN, 900, 500)[0], 0f);
+        assertEquals(500, st.update(2 * DT, 503, 500)[0], 0f);
+        float[] p = null;
+        for (int i = 3; i < 40; i++) p = st.update(i * DT, 700, 500);
+        assertEquals(700, p[0], 1f);
+    }
+
+    // ---------------------------------------------------------------- Snapper
+
+    static Snapper snapper(float[]... rects) {
+        Snapper s = new Snapper();
+        s.setTargets(new ArrayList<>(java.util.Arrays.asList(rects)));
+        return s;
+    }
+
+    /** Moves in small steps and returns the biggest step of the shown cursor. */
+    static float glide(Snapper s, float x0, float y0, float x1, float y1, float step) {
+        int n = Math.max(1, Math.round((float) Math.hypot(x1 - x0, y1 - y0) / step));
+        float[] prev = s.apply(x0, y0, W, H);
+        float biggest = 0;
+        for (int i = 1; i <= n; i++) {
+            float[] p = s.apply(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, W, H);
+            biggest = Math.max(biggest, (float) Math.hypot(p[0] - prev[0], p[1] - prev[1]));
+            prev = p;
+        }
+        return biggest;
+    }
+
+    @Test
+    public void targetUnderTheCursorBeatsTheOldNeighbor() {
+        Snapper s = snapper(new float[] {300, 300, 360, 360}, new float[] {370, 300, 430, 360});
+        s.apply(330, 330, W, H);
+        glide(s, 330, 330, 385, 330, 2); // now 15 px inside the second one
+        float[] p = null;
+        for (int i = 0; i < 30; i++) p = s.apply(385, 330, W, H);
+        assertTrue("pulled to the target it is on: " + p[0], p[0] > 385);
+    }
+
+    @Test
+    public void buttonInsideARowWins() {
+        float[] row = {0, 300, 1080, 420}, button = {900, 330, 980, 390};
+        for (Snapper s : new Snapper[] {snapper(row, button), snapper(button, row)}) {
+            glide(s, 600, 400, 910, 380, 3);
+            float[] p = null;
+            for (int i = 0; i < 30; i++) p = s.apply(910, 380, W, H);
+            assertTrue(p[0] > 925 && p[1] < 372);
+            for (int i = 0; i < 30; i++) p = s.apply(600, 380, W, H);
+            assertEquals("the row leaves x free", 600, p[0], 0.01f);
+        }
+    }
+
+    @Test
+    public void shownCursorNeverJumps() {
+        float[] a = {300, 300, 400, 400}, b = {400, 300, 500, 400}, row = {0, 280, 1080, 420};
+        for (Snapper s : new Snapper[] {snapper(a, b), snapper(a, b, row), snapper(a)}) {
+            // through the radius edge, over both buttons and out again: 3 px steps
+            assertTrue(glide(s, 100, 350, 800, 350, 3) < 14);
+            assertTrue(glide(s, 800, 350, 100, 390, 3) < 14);
+        }
+    }
+
+    @Test
+    public void noFlickerOnTheBorderOfTwoButtons() {
+        Snapper s = snapper(new float[] {300, 300, 400, 400}, new float[] {400, 300, 500, 400});
+        glide(s, 350, 350, 399, 350, 2);
+        for (int i = 0; i < 60; i++) {
+            float[] p = s.apply(400 + (i % 2 == 0 ? 3 : -3), 350, W, H);
+            if (i > 30) assertTrue("stays on the first: " + p[0], p[0] < 385);
+        }
+    }
+
+    @Test
+    public void newTargetsGlideAndBrokenOnesAreIgnored() {
+        Snapper s = snapper(null, new float[] {1, 2}, new float[] {500, 500, 500, 600},
+                new float[] {600, 600, 500, 700}, new float[] {Float.NaN, 0, 900, 900});
+        assertEquals(0, s.targetCount());
+        assertEquals(505, s.apply(505, 550, W, H)[0], 0f);
+        s.setTargets(new ArrayList<>(List.of(new float[] {500, 500, 600, 600})));
+        float[] p = s.apply(505, 550, W, H);
+        assertTrue("starts gently: " + p[0], p[0] > 505 && p[0] < 512);
+        for (int i = 0; i < 30; i++) p = s.apply(505, 550, W, H);
+        assertEquals(532, p[0], 0.1f);
+        assertEquals("NaN keeps the last place", 532, s.apply(Float.NaN, 550, W, H)[0], 0.1f);
+        s.setTargets(null);
+        for (int i = 0; i < 30; i++) p = s.apply(505, 550, W, H);
+        assertEquals(505, p[0], 0f);
+    }
+
+    @Test
+    public void fastWithManyTargets() {
+        List<float[]> many = new ArrayList<>();
+        for (int i = 0; i < 600; i++) many.add(new float[] {i % 20 * 54, i / 20 * 78, i % 20 * 54 + 50, i / 20 * 78 + 70});
+        Snapper s = new Snapper();
+        s.setTargets(many);
+        long start = System.nanoTime();
+        for (int i = 0; i < 20000; i++) s.apply(i % W, i * 7 % H, W, H);
+        double us = (System.nanoTime() - start) / 20000 / 1000.0;
+        assertTrue(us + " microseconds per frame", us < 500);
+    }
 }
