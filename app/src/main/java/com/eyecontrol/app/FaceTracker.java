@@ -3,13 +3,9 @@ package com.eyecontrol.app;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
-import android.hardware.display.DisplayManager;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
-import android.view.Display;
 
 import androidx.annotation.NonNull;
 import androidx.camera.core.CameraSelector;
@@ -52,7 +48,8 @@ public class FaceTracker {
 
         void onNoFace(long timeMs);
 
-        void onError(String message);
+        /** fatal = tracking could not start, no frames will come. */
+        void onError(String message, boolean fatal);
     }
 
     private final Context context;
@@ -62,21 +59,22 @@ public class FaceTracker {
     private FaceLandmarker landmarker;
     private ProcessCameraProvider provider;
     private ImageAnalysis analysis;
+    private int rotation;
+    private volatile boolean stopped;
     private long lastTs = -1;
 
-    /** Turning the phone while running: also a half turn, which no configuration change reports. */
-    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
-        @Override public void onDisplayAdded(int id) {}
-        @Override public void onDisplayRemoved(int id) {}
-        @Override public void onDisplayChanged(int id) {
-            if (id == Display.DEFAULT_DISPLAY) followRotation();
-        }
-    };
-
-    public FaceTracker(Context context, LifecycleOwner owner, Listener listener) {
+    /** @param rotation the screen's Surface.ROTATION_* now */
+    public FaceTracker(Context context, LifecycleOwner owner, Listener listener, int rotation) {
         this.context = context;
         this.owner = owner;
         this.listener = listener;
+        this.rotation = rotation;
+    }
+
+    /** The screen was rotated: keep the face upright in the frames. Call on the main thread. */
+    public void setRotation(int rotation) {
+        this.rotation = rotation;
+        if (analysis != null) analysis.setTargetRotation(rotation);
     }
 
     /** Call on the main thread. */
@@ -92,20 +90,23 @@ public class FaceTracker {
                     .setMinTrackingConfidence(0.5f)
                     .setOutputFaceBlendshapes(true)
                     .setResultListener(this::onResult)
-                    .setErrorListener(e -> listener.onError("MediaPipe: " + e.getMessage()))
+                    .setErrorListener(e -> {
+                        if (!stopped) listener.onError("MediaPipe: " + e.getMessage(), false);
+                    })
                     .build();
             landmarker = FaceLandmarker.createFromOptions(context, options);
-        } catch (Exception e) {
-            listener.onError("Could not load the face model: " + e.getMessage());
+        } catch (Exception | LinkageError e) { // LinkageError: no MediaPipe library for this CPU (x86_64 emulator)
+            listener.onError("Could not load the face model: " + e.getMessage(), true);
             return;
         }
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(context);
         future.addListener(() -> {
-            if (executor == null) return; // stopped before the camera was ready
+            if (stopped) return; // stopped before the camera was ready
             try {
                 provider = future.get();
                 analysis = new ImageAnalysis.Builder()
+                        .setTargetRotation(rotation)
                         .setResolutionSelector(new ResolutionSelector.Builder()
                                 .setResolutionStrategy(new ResolutionStrategy(new Size(640, 480),
                                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
@@ -116,20 +117,19 @@ public class FaceTracker {
                 analysis.setAnalyzer(executor, this::analyze);
                 provider.unbindAll();
                 provider.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis);
-                displays().registerDisplayListener(displayListener, new Handler(Looper.getMainLooper()));
-                followRotation();
             } catch (Exception e) {
-                listener.onError("Camera: " + e.getMessage());
+                listener.onError("Camera: " + e.getMessage(), true);
             }
         }, ContextCompat.getMainExecutor(context));
     }
 
     /** Call on the main thread. */
     public void stop() {
-        displays().unregisterDisplayListener(displayListener);
+        stopped = true;
+        if (analysis != null) analysis.clearAnalyzer();
+        analysis = null;
         if (provider != null) provider.unbindAll();
         provider = null;
-        analysis = null;
         if (executor != null) {
             ExecutorService ex = executor;
             executor = null;
@@ -139,15 +139,6 @@ public class FaceTracker {
             });
             ex.shutdown();
         }
-    }
-
-    private DisplayManager displays() {
-        return context.getSystemService(DisplayManager.class);
-    }
-
-    /** CameraX reads the rotation once, when it binds. Without this the face lies sideways after a turn. */
-    private void followRotation() {
-        if (analysis != null) analysis.setTargetRotation(displays().getDisplay(Display.DEFAULT_DISPLAY).getRotation());
     }
 
     private void analyze(@NonNull ImageProxy proxy) {
@@ -171,6 +162,7 @@ public class FaceTracker {
     }
 
     private void onResult(FaceLandmarkerResult result, MPImage input) {
+        if (stopped) return;
         long ts = result.timestampMs();
         List<List<NormalizedLandmark>> faces = result.faceLandmarks();
         if (faces.isEmpty()) {
