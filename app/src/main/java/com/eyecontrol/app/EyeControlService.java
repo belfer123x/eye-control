@@ -37,6 +37,7 @@ import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.LifecycleRegistry;
 
+import com.eyecontrol.app.core.ActionMenu;
 import com.eyecontrol.app.core.Controller;
 
 import java.util.ArrayDeque;
@@ -278,6 +279,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     private void showCursor() {
         if (cursor != null) return;
+        showMenu(); // before the cursor, so the cursor is drawn on top of it
         float d = getResources().getDisplayMetrics().density;
         cursorSize = Math.round(36 * d);
         targetSize = Math.round(56 * d);
@@ -290,6 +292,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     private void hideCursor() {
         hideTarget();
+        hideMenu();
         if (cursor != null) {
             try {
                 wm.removeView(cursor);
@@ -349,7 +352,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             scanQueued = false;
             List<float[]> rects = findButtons();
             main.post(() -> {
-                if (controller != null) controller.snapper.setTargets(rects);
+                if (controller != null) controller.snapper.setTargets(menuTargets(rects));
             });
         }, 250);
     }
@@ -441,6 +444,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void perform(Controller.Action a, int[] screen) {
+        if (menuTook(a, screen)) return;
         switch (a.type) {
             case TAP:
                 gesture(a.x, a.y, a.x, a.y, 60);
@@ -479,6 +483,190 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, durationMs))
                 .build();
         dispatchGesture(g, null, null);
+    }
+
+    // ---- action menu
+
+    private static final long DRAG_HOLD_MS = 700, DRAG_MOVE_MS = 1000, DRAG_DROP_MS = 300;
+
+    private final ActionMenu menu = new ActionMenu();
+    private MenuOverlay menuView;
+    private WindowManager.LayoutParams menuParams;
+
+    /** Follows screen rotation and drops an armed mode that waited too long. */
+    private final Runnable menuTick = new Runnable() {
+        @Override
+        public void run() {
+            if (menuView == null) return;
+            if (menu.tick(SystemClock.uptimeMillis() / 1000.0)) status("פועל");
+            int[] s = screenSize();
+            menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
+            placeMenu(s);
+            main.postDelayed(this, 500);
+        }
+    };
+
+    private void showMenu() {
+        if (menuView != null) return;
+        int[] s = screenSize();
+        menu.reset();
+        menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
+        menuView = new MenuOverlay(this, menu);
+        menuParams = overlayParams(0);
+        fitMenu(s);
+        wm.addView(menuView, menuParams);
+        main.postDelayed(menuTick, 500);
+    }
+
+    private void hideMenu() {
+        main.removeCallbacks(menuTick);
+        menu.reset();
+        if (menuView != null) {
+            try {
+                wm.removeView(menuView);
+            } catch (Exception ignored) {
+            }
+        }
+        menuView = null;
+    }
+
+    /** Sets the window to what the menu needs now. Returns true if that changed. */
+    private boolean fitMenu(int[] s) {
+        int[] r = menuView.window(s[0], s[1]);
+        int w = r[2] - r[0], h = r[3] - r[1];
+        if (menuParams.x == r[0] && menuParams.y == r[1] && menuParams.width == w && menuParams.height == h) return false;
+        menuParams.x = r[0];
+        menuParams.y = r[1];
+        menuParams.width = w;
+        menuParams.height = h;
+        return true;
+    }
+
+    private void placeMenu(int[] s) {
+        if (menuView == null) return;
+        if (fitMenu(s) && menuView.isAttachedToWindow()) wm.updateViewLayout(menuView, menuParams);
+        menuView.invalidate();
+    }
+
+    /** What the magnet should pull to: only the menu's buttons while it is open, else the app's buttons and the handle. */
+    private List<float[]> menuTargets(List<float[]> appButtons) {
+        List<float[]> out = menuView == null ? new ArrayList<>() : menu.targets();
+        if (!menu.isOpen()) out.addAll(appButtons);
+        return out;
+    }
+
+    /** Taps go through the menu first. Returns true if there is nothing left to do for this action. */
+    private boolean menuTook(Controller.Action a, int[] s) {
+        if (menuView == null) return false;
+        boolean tap = a.type == Controller.ActionType.TAP;
+        // A wink (long press) on the menu counts as a tap on it, so it never reaches the app below.
+        boolean wink = a.type == Controller.ActionType.LONG_PRESS && menu.covers(a.x, a.y);
+        if (!tap && !wink) return false;
+        boolean wasOpen = menu.isOpen();
+        menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
+        ActionMenu.Result r = menu.tap(SystemClock.uptimeMillis() / 1000.0, a.x, a.y);
+        if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
+        placeMenu(s);
+        if (menu.isOpen() != wasOpen) {
+            controller.snapper.setTargets(menuTargets(new ArrayList<>()));
+            if (wasOpen) requestScan();
+        }
+        performMenu(r, s);
+        return true;
+    }
+
+    private void performMenu(ActionMenu.Result r, int[] s) {
+        float w = s[0], h = s[1];
+        switch (r.kind) {
+            case BACK:
+                performGlobalAction(GLOBAL_ACTION_BACK);
+                break;
+            case HOME:
+                performGlobalAction(GLOBAL_ACTION_HOME);
+                break;
+            case RECENTS:
+                performGlobalAction(GLOBAL_ACTION_RECENTS);
+                break;
+            case NOTIFICATIONS:
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                break;
+            case LONG_PRESS:
+                gesture(r.x, r.y, r.x, r.y, 800);
+                break;
+            case DOUBLE_TAP:
+                doubleTap(r.x, r.y);
+                break;
+            case DRAG:
+                drag(r.x, r.y, r.x2, r.y2);
+                break;
+            case SCROLL_DOWN: // same strokes as the face gestures
+                gesture(w / 2, h * 0.70f, w / 2, h * 0.35f, 350);
+                break;
+            case SCROLL_UP:
+                gesture(w / 2, h * 0.35f, w / 2, h * 0.70f, 350);
+                break;
+            case SWIPE_RIGHT: // away from the edges: a swipe from the edge means "back"
+                gesture(w * 0.20f, h / 2, w * 0.80f, h / 2, 250);
+                break;
+            case SWIPE_LEFT:
+                gesture(w * 0.80f, h / 2, w * 0.20f, h / 2, 250);
+                break;
+            case CENTER:
+                recenter();
+                break;
+            case PAUSE:
+                controller.setPaused(true);
+                status("בהשהיה: לעצום עיניים לכמה שניות כדי להמשיך");
+                break;
+            default:
+                if (menu.hint() != null) status(menu.hint());
+                break;
+        }
+    }
+
+    private static Path line(float x1, float y1, float x2, float y2) {
+        Path p = new Path();
+        p.moveTo(x1, y1);
+        p.lineTo(x2, y2);
+        return p;
+    }
+
+    private void doubleTap(float x, float y) {
+        dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(line(x, y, x, y), 0, 50))
+                .addStroke(new GestureDescription.StrokeDescription(line(x, y, x, y), 170, 50))
+                .build(), null, null);
+    }
+
+    /** Hold (so the app picks the thing up), move slowly, wait a moment, let go. One finger all the way. */
+    private void drag(float x1, float y1, float x2, float y2) {
+        GestureDescription.StrokeDescription hold =
+                new GestureDescription.StrokeDescription(line(x1, y1, x1, y1), 0, DRAG_HOLD_MS, true);
+        GestureDescription.StrokeDescription move = hold.continueStroke(line(x1, y1, x2, y2), 0, DRAG_MOVE_MS, true);
+        GestureDescription.StrokeDescription drop = move.continueStroke(line(x2, y2, x2, y2), 0, DRAG_DROP_MS, false);
+        strokes(hold, move, drop);
+    }
+
+    /** Sends strokes one after the other; each continues the one before, so it can only go out when that one ended. */
+    private void strokes(GestureDescription.StrokeDescription... list) {
+        strokes(list, 0);
+    }
+
+    private void strokes(GestureDescription.StrokeDescription[] list, int i) {
+        if (i >= list.length) return;
+        boolean sent = dispatchGesture(new GestureDescription.Builder().addStroke(list[i]).build(),
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription g) {
+                        strokes(list, i + 1);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription g) {
+                        status("הגרירה נעצרה באמצע. אפשר לנסות שוב");
+                    }
+                }, main);
+        if (!sent) status("הגרירה לא הצליחה. אפשר לנסות שוב");
     }
 
     private void status(String text) {
