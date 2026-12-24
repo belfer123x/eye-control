@@ -87,6 +87,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private HandlerThread scanThread;
     private Handler scanHandler;
     private volatile boolean scanQueued;
+    private List<float[]> appButtons = new ArrayList<>();
+    private PanelHost panels; // menu or keyboard
 
     private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
@@ -133,6 +135,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        panels = new PanelHost(this, wm, this::onPanelChanged);
         IntentFilter f = new IntentFilter(ACTION_STOP);
         f.addAction(ACTION_CENTER);
         ContextCompat.registerReceiver(this, notificationReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
@@ -201,6 +204,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (tracker != null) tracker.stop();
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
+        panels.close();
         hideCursor();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
@@ -349,7 +353,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             scanQueued = false;
             List<float[]> rects = findButtons();
             main.post(() -> {
-                if (controller != null) controller.snapper.setTargets(rects);
+                appButtons = rects;
+                if (controller != null) controller.snapper.setTargets(panels.targets(rects));
             });
         }, 250);
     }
@@ -424,6 +429,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         cursor.set(st, o.progress);
         if (o.calibIndex >= 0) showTarget(o.calibX, o.calibY, o.calibProgress);
         else hideTarget();
+        panels.frame(o.x, o.y, s[0], s[1], o.centering || o.calibIndex >= 0);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
     }
@@ -443,16 +449,16 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void perform(Controller.Action a, int[] screen) {
         switch (a.type) {
             case TAP:
-                gesture(a.x, a.y, a.x, a.y, 60);
+                click(a.x, a.y);
                 break;
             case LONG_PRESS:
-                gesture(a.x, a.y, a.x, a.y, 800);
+                if (!panels.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
-                gesture(screen[0] / 2f, screen[1] * 0.70f, screen[0] / 2f, screen[1] * 0.35f, 350);
+                scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
                 break;
             case SCROLL_UP:
-                gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
+                scroll(screen[0] / 2f, screen[1] * 0.35f, screen[1] * 0.70f);
                 break;
             case PAUSED:
                 status("בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך");
@@ -469,6 +475,26 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("פועל");
                 break;
         }
+    }
+
+    /** Every click goes through here, so one blink does one thing: panel, then click mode, then tap. */
+    private void click(float x, float y) {
+        if (panels.click(x, y)) return;
+        gesture(x, y, x, y, 60);
+    }
+
+    /** Never starts on an open panel. */
+    private void scroll(float x, float y1, float y2) {
+        if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
+    }
+
+    /** A panel opened, closed or changed: newer windows cover older ones, so put the cursor back on top. */
+    private void onPanelChanged() {
+        if (cursor != null && panels.content() != null) {
+            wm.removeViewImmediate(cursor);
+            wm.addView(cursor, cursorParams);
+        }
+        if (controller != null) controller.snapper.setTargets(panels.targets(appButtons));
     }
 
     private void gesture(float x1, float y1, float x2, float y2, long durationMs) {
