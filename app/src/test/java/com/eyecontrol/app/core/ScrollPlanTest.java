@@ -17,20 +17,28 @@ public class ScrollPlanTest {
             {1080, 2400}, {2400, 1080}, {720, 1280}, {1600, 2560}, {240, 320}, {320, 240}, {48, 48}, {500, 3000}};
 
     @Test
-    public void scrollsOnTheColumnOfTheCursor() {
-        float[] p = ScrollPlan.scroll(true, 1080, 2400, 300, 1200, NONE);
-        assertEquals(300, p[0], 0.01);
-        assertEquals(300, p[2], 0.01);
-        assertEquals("around the cursor", 1200, (p[1] + p[3]) / 2, 0.01);
-        assertEquals(350, p[4], 0.01);
+    public void theFingerGoesDownOnTheCursor() {
+        float[] down = ScrollPlan.scroll(true, 1080, 2400, 300, 1200, NONE);
+        float[] up = ScrollPlan.scroll(false, 1080, 2400, 300, 1200, NONE);
+        for (float[] p : new float[][] {down, up}) {
+            assertEquals(300, p[0], 0.01);
+            assertEquals(1200, p[1], 0.01);
+            assertEquals("straight", 300, p[2], 0.01);
+            assertEquals(350, p[4], 0.01);
+        }
+        assertTrue("finger up = content down", down[3] < down[1]);
+        assertTrue(up[3] > up[1]);
     }
 
     @Test
-    public void downMovesTheFingerUpAndUpIsTheSameStrokeBackwards() {
-        float[] down = ScrollPlan.scroll(true, 1080, 2400, 300, 1200, NONE);
-        float[] up = ScrollPlan.scroll(false, 1080, 2400, 300, 1200, NONE);
-        assertTrue(down[1] > down[3]);
-        assertArrayEquals(new float[] {down[2], down[3], down[0], down[1], down[4]}, up, 0.01f);
+    public void withoutRoomTheStrokeStartsAsNearAsPossible() {
+        // cursor near the top, scrolling down: the finger must go up, so it starts lower and ends at the top zone
+        float edge = ScrollPlan.EDGE * 1080;
+        assertEquals(edge, ScrollPlan.scroll(true, 1080, 2400, 500, 200, NONE)[3], 0.01);
+        assertEquals(200, ScrollPlan.scroll(false, 1080, 2400, 500, 200, NONE)[1], 0.01);
+        // and the other way round near the bottom
+        assertEquals(2400 - edge, ScrollPlan.scroll(false, 1080, 2400, 500, 2200, NONE)[3], 0.01);
+        assertEquals(2200, ScrollPlan.scroll(true, 1080, 2400, 500, 2200, NONE)[1], 0.01);
     }
 
     @Test

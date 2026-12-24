@@ -3,10 +3,10 @@ package com.eyecontrol.app.core;
 /**
  * Where the finger goes for a scroll or a sideways swipe: {x1, y1, x2, y2, durationMs}.
  *
- * Android scrolls the list under the finger, so the stroke is made where the
- * cursor is. It stays away from the screen edges (a swipe from there means
- * "back", "home" or "open the notifications") and above the on-screen keyboard
- * (a swipe there types).
+ * Android scrolls the list where the finger goes down, so the stroke starts on
+ * the cursor, or as near to it as there is room. It stays away from the screen
+ * edges (a swipe from there means "back", "home" or "open the notifications")
+ * and above the on-screen keyboard (a swipe there types).
  */
 public final class ScrollPlan {
 
@@ -38,9 +38,8 @@ public final class ScrollPlan {
         float edge = EDGE * Math.min(w, h);
         float x = clamp(cursorX, edge, w - edge);
         float len = (r[1] - r[0]) * SCROLL;
-        float top = clamp(cursorY - len / 2, r[0], r[1] - len);
-        float bottom = top + len;
-        return new float[] {x, down ? bottom : top, x, down ? top : bottom, SCROLL_MS};
+        float y = down ? clamp(cursorY, r[0] + len, r[1]) : clamp(cursorY, r[0], r[1] - len);
+        return new float[] {x, y, x, down ? y - len : y + len, SCROLL_MS};
     }
 
     /** right = the finger moves right. On the row of the cursor. Returns null like scroll(). */
