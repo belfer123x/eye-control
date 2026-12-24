@@ -217,6 +217,51 @@ public class ControllerStateTest {
         assertEquals(List.of(ActionType.CALIBRATED), s.types());
     }
 
+    @Test
+    public void centeringEndsOnASlowCamera() {
+        CoreTest.Sim s = sim(false);
+        for (int i = 0; i < 12; i++) {
+            s.run(1 / FPS, 0, 0, open());
+            s.t += 0.5;
+        }
+        assertEquals(1, count(s, ActionType.CENTERED));
+    }
+
+    // ---------------------------------------------------------------- blinks
+
+    @Test
+    public void lidsHalfWayAfterABlinkDoNotPauseOrFreeze() {
+        BlinkDetector d = new BlinkDetector();
+        // a natural blink, then looking down at the phone: the lids stay lower
+        List<BlinkDetector.Event> ev = CoreTest.blinks(d, new double[][] {
+            {2, .08, .08}, {.12, .95, .95}, {10, .40, .40}});
+        assertTrue("" + ev, ev.isEmpty());
+        assertFalse("cursor not stuck frozen", d.frozen(100));
+    }
+
+    @Test
+    public void deliberateBlinkEndingHalfWayStillClicks() {
+        assertEquals(List.of(BlinkDetector.Event.CLICK), CoreTest.blinks(new BlinkDetector(), new double[][] {
+            {2, .08, .08}, {.6, .95, .95}, {4, .40, .40}}));
+    }
+
+    @Test
+    public void blinkAfterALongWinkDoesNotPauseAtOnce() {
+        assertTrue(CoreTest.blinks(new BlinkDetector(), new double[][] {
+            {1, .05, .05}, {2, .05, .9}, {.15, .9, .9}, {1, .05, .05}}).isEmpty());
+    }
+
+    @Test
+    public void dwellDoesNotTapAfterAScroll() {
+        CoreTest.Sim s = sim(true);
+        s.run(1, 0, 0, open());
+        s.run(0.7, 6, 0, open());
+        s.run(0.5, 6, 0, mouthOpen());
+        s.run(3, 6, 0, open());
+        assertEquals(1, count(s, ActionType.SCROLL_DOWN));
+        assertEquals(0, count(s, ActionType.TAP));
+    }
+
     // ---------------------------------------------------------------- rotation
 
     @Test

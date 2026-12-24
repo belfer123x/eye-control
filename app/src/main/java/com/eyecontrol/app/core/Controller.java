@@ -87,7 +87,7 @@ public class Controller {
     /** Centering waits for a still head (yaw/pitch spread over the frames, ~3 degrees) and open eyes, but not longer than this. */
     static final float CENTER_STILL = 0.025f;
     static final double CENTER_MAX_SECONDS = 3.0;
-    /** No frames for this long = the face was lost: start over whatever was in progress. */
+    /** No frames for this long = the face was lost. */
     static final double MAX_GAP = 0.4;
 
     public final Config config;
@@ -227,7 +227,7 @@ public class Controller {
         Output o = new Output();
         o.hasFace = true;
         fitScreen(screenW, screenH);
-        if (Math.abs(t - lastT) > MAX_GAP && centering) beginCenter();
+        if (centering && t - lastT > MAX_GAP) centerStart += t - lastT - MAX_GAP; // waiting for a face doesn't use up the time
         lastT = t;
         if (appliedSmoothing != config.smoothing) resetFilters();
         blink.minBlink = config.blinkSeconds;
@@ -243,7 +243,7 @@ public class Controller {
         // 1. Centering: the median of a few frames of the neutral pose (eyes open, head still).
         if (centering) {
             blink.update(t, bs[0], bs[1]); // only to skip blinks, no clicks here
-            if (Double.isNaN(centerStart)) centerStart = t;
+            if (!(t >= centerStart)) centerStart = t; // first frame (NaN)
             boolean late = t - centerStart >= CENTER_MAX_SECONDS; // always end
             if (!blink.frozen(t) || (late && centerCount == 0)) {
                 centerFrames[centerCount++ % CENTER_FRAMES] = new float[] {head[0], head[1], gaze[0], gaze[1]};
@@ -334,11 +334,13 @@ public class Controller {
         if (!paused && config.faceScroll) {
             if (mouth.update(t, Face.blend(blend, "jawOpen"))) {
                 o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
+                dwell.clicked(curX, curY); // something else is under the cursor now
             }
             float browUp = Math.max(Face.blend(blend, "browInnerUp"),
                     (Face.blend(blend, "browOuterUpLeft") + Face.blend(blend, "browOuterUpRight")) / 2f);
             if (brows.update(t, browUp)) {
                 o.actions.add(new Action(ActionType.SCROLL_UP, outX, outY));
+                dwell.clicked(curX, curY);
             }
         }
 
