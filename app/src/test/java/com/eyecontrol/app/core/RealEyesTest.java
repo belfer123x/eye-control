@@ -57,6 +57,18 @@ public class RealEyesTest {
     }
 
     @Test
+    public void halfDroopingEyeThatNeverBlinks() {
+        for (double bad : new double[] {.30, .35, .40, .45}) {
+            RealEyesTest e = new RealEyesTest();
+            e.run(s(8, bad, .08));
+            for (int i = 0; i < 5; i++) assertTrue(e.run(s(.15, bad, .9), s(2, bad, .08)).isEmpty());
+            assertEquals("" + bad, List.of(CLICK), e.run(s(.6, bad, .9), s(1, bad, .08)));
+            e.run(s(1, .08, .08), s(.15, .9, .9), s(1, .08, .08)); // it works again
+            assertTrue("a wink is not a click", e.run(s(.6, .08, .9), s(1, .08, .08)).isEmpty());
+        }
+    }
+
+    @Test
     public void winksOfTwoEyesNeverClick() {
         for (double sec : new double[] {.3, .6, 1.2, 2, 2.9, 3.1, 5}) {
             assertTrue("" + sec, run(s(1, .05, .05), s(sec, .9, .05), s(1, .05, .05), s(sec, .05, .9), s(1, .05, .05)).isEmpty());

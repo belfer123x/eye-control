@@ -72,6 +72,11 @@ public class BlinkDetector {
     private Kind solo = Kind.NONE;                // the eye that decides alone
     private double rBadFrom = Double.NaN, lBadFrom = Double.NaN; // closed since, while the other one was seen open
     private double bothOpenFrom = Double.NaN;
+    /** Quick blinks in a row of one eye only: a half drooping lid that never joins. (Winks are longer.) */
+    static final int LONE_BLINKS = 4;
+    private Kind lone = Kind.NONE;
+    private int loneCount;
+    private boolean soloByBlinks; // then only a blink of both eyes ends it
     private double lastBoth = -1e9, halfFrom = Double.NaN, shutFrom = Double.NaN;
     private boolean waitOpen = true; // ignore closed eyes until they were seen open (we missed when they closed)
 
@@ -94,7 +99,7 @@ public class BlinkDetector {
         lastT = t;
         boolean rClosed = r > right.closeThr(), lClosed = l > left.closeThr();
         boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
-        updateSolo(t, rOpen, lOpen);
+        updateSolo(t, rOpen, lOpen, rClosed && lClosed);
         if (solo == Kind.RIGHT) { lClosed = rClosed; lOpen = rOpen; }
         if (solo == Kind.LEFT) { rClosed = lClosed; rOpen = lOpen; }
         right.learn(r, rOpen && lOpen, kind != Kind.NONE);
@@ -147,6 +152,17 @@ public class BlinkDetector {
                 events.add(Event.WINK);
                 lastEvent = t;
             }
+            if (kind == Kind.BOTH || winks) {
+                loneCount = 0;
+            } else if (dur < winkMin) {
+                loneCount = kind == lone ? loneCount + 1 : 1;
+                lone = kind;
+                if (loneCount >= LONE_BLINKS) {
+                    solo = kind;
+                    soloByBlinks = true;
+                    loneCount = 0;
+                }
+            }
             kind = Kind.NONE;
             lastEnd = t;
         }
@@ -154,7 +170,7 @@ public class BlinkDetector {
     }
 
     /** Does one eye stay closed while the other one works? Then the other one decides alone. */
-    private void updateSolo(double t, boolean rOpen, boolean lOpen) {
+    private void updateSolo(double t, boolean rOpen, boolean lOpen, boolean bothClosed) {
         if (rOpen) rBadFrom = Double.NaN;
         else if (lOpen && Double.isNaN(rBadFrom)) rBadFrom = t;
         if (lOpen) lBadFrom = Double.NaN;
@@ -166,8 +182,9 @@ public class BlinkDetector {
         if (solo == Kind.NONE) {
             if (lOpen && t - rBadFrom >= soloAfter) solo = Kind.LEFT;
             else if (rOpen && t - lBadFrom >= soloAfter) solo = Kind.RIGHT;
-        } else if (t - bothOpenFrom >= 0.5) {
+        } else if (soloByBlinks ? bothClosed : t - bothOpenFrom >= 0.5) {
             solo = Kind.NONE;
+            soloByBlinks = false;
         }
         if (solo != before) kind = Kind.NONE; // the long closed eye was not a blink
     }
