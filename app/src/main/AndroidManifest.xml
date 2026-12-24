@@ -9,6 +9,8 @@
     <!-- No internet, even if a library asks for it: nothing leaves the phone. -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
+    <!-- Only a front camera is needed; CAMERA alone would also demand a back one. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="true" />
 
     <application
