@@ -109,6 +109,10 @@ public class RealEyesTest {
     @Test
     public void yawnDoesNotScrollAndClick() {
         assertTrue(face(new double[][] {{2, .05, 0}, {.2, .9, .3}, {.9, .9, .8}, {1, .05, 0}}).isEmpty());
+        assertTrue("eyes open before the mouth closes",
+                face(new double[][] {{2, .05, 0}, {.2, .9, .3}, {.9, .9, .8}, {1, .05, .8}, {1, .05, 0}}).isEmpty());
+        assertTrue("scrolling still works after it", face(new double[][] {{2, .05, 0}, {.2, .9, .3}, {.9, .9, .8},
+                {1, .05, 0}, {.6, .05, .8}}).contains(Controller.ActionType.SCROLL_DOWN));
     }
 
     @Test
