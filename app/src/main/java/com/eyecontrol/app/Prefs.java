@@ -27,6 +27,7 @@ public final class Prefs {
         cfg.faceScroll = p.getBoolean("face_scroll", true);
         cfg.snap = p.getBoolean("snap", true);
         cfg.snapStrength = p.getFloat("snap_strength", 0.6f);
+        cfg.sounds = p.getBoolean("sounds", true);
         cfg.snapRadiusPx = 48 * d;
         cfg.deadZonePx = 6 * d;
         cfg.dwellRadiusPx = 24 * d;

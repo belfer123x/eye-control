@@ -38,7 +38,7 @@ public class MainActivity extends Activity {
         TextView title = text("שליטה עם העיניים", 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
-        col.addView(text("גרסה 0.2: הראש מזיז את הסמן, העיניים לוחצות.", 15));
+        col.addView(text("גרסה 0.3: הראש מזיז את הסמן, העיניים לוחצות.", 15));
 
         col.addView(header("1. הרשאות"));
         cameraState = text("", 15);
@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
         col.addView(check("לחיצה כשהסמן עומד במקום שנייה (Dwell)", "dwell", false));
         col.addView(check("פה פתוח = גלילה למטה, הרמת גבות = גלילה למעלה", "face_scroll", true));
         col.addView(check("גם העיניים מזיזות את הסמן (ניסיוני)", "use_eyes", false));
+        col.addView(check("צליל קצר כשאפשר לפקוח עיניים, וגם בהשהיה ובהמשך", "sounds", true));
 
         col.addView(header("יומן בדיקה"));
         col.addView(new DiagnosticsView(this));

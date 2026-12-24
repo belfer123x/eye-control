@@ -18,6 +18,8 @@ import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -41,6 +43,7 @@ import androidx.lifecycle.LifecycleRegistry;
 import com.eyecontrol.app.core.Controller;
 import com.eyecontrol.app.core.MenuLayout;
 import com.eyecontrol.app.core.Panel;
+import com.eyecontrol.app.core.Swipe;
 import com.eyecontrol.app.core.Recording;
 
 import java.util.ArrayDeque;
@@ -84,6 +87,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private final Controller.Config config = new Controller.Config();
     private Controller controller;
     private FaceTracker tracker;
+    private ToneGenerator tones;
     private WindowManager wm;
     private CursorView cursor, target;
     private WindowManager.LayoutParams cursorParams, targetParams;
@@ -288,6 +292,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         panels.close();
         tab.close();
         hideCursor();
+        releaseTones();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
     }
@@ -316,7 +321,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         recenter(); // the phone was probably moved meanwhile
     }
 
-    /** No face: half a blink or a held mouth from before must not count when it returns. */
+    /** One lost frame changes nothing; after half a second the logic drops half a blink or a held mouth itself. */
     private void dropFace() {
         int[] s = screenSize();
         controller.noFace(s[0], s[1]);
@@ -395,6 +400,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
+        // Android animates every move of a window by default, so the cursor would trail behind the head.
+        if (Build.VERSION.SDK_INT >= 34) p.setCanPlayMoveAnimation(false);
         return p;
     }
 
@@ -592,6 +599,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         boolean busy = o.centering || o.calibIndex >= 0;
         panels.frame(o.x, o.y, s[0], s[1], busy);
         tab.frame(o.x, o.y, s[0], s[1], busy);
+        if (o.clickReady) beep(ToneGenerator.TONE_PROP_BEEP);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
     }
@@ -608,6 +616,22 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 b[0], lv[0], lv[1], b[1], lv[2], lv[3], controller.snapper.targetCount()));
     }
 
+    /** Heard with the eyes shut. Media volume; a phone that has no free audio track just stays quiet. */
+    private void beep(int tone) {
+        if (!config.sounds) return;
+        try {
+            if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
+            tones.startTone(tone, 500);
+        } catch (RuntimeException e) {
+            releaseTones();
+        }
+    }
+
+    private void releaseTones() {
+        if (tones != null) tones.release();
+        tones = null;
+    }
+
     private void perform(Controller.Action a, int[] screen) {
         switch (a.type) {
             case TAP:
@@ -617,10 +641,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 if (!panels.covers(a.x, a.y) && !tab.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
-                scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], true));
                 break;
             case SCROLL_UP:
-                scroll(screen[0] / 2f, screen[1] * 0.35f, screen[1] * 0.70f);
+                scroll(Swipe.vertical(a.x, a.y, screen[0], screen[1], false));
                 break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
@@ -632,9 +656,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case PAUSED:
                 longPressNext = false;
                 if (panels.content() == menu) panels.close();
+                beep(ToneGenerator.TONE_PROP_BEEP2);
                 status(runningText());
                 break;
             case RESUMED:
+                beep(ToneGenerator.TONE_PROP_ACK);
+                status(runningText());
+                break;
             case CENTERED:
                 status(runningText());
                 break;
@@ -700,9 +728,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    /** Never starts on an open panel. */
-    private void scroll(float x, float y1, float y2) {
-        if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
+    /** Scrolls what is under the cursor. Never starts on an open panel. */
+    private void scroll(float[] s) {
+        if (!panels.covers(s[0], s[1])) gesture(s[0], s[1], s[2], s[3], 350);
     }
 
     /** Newer windows cover older ones. */
