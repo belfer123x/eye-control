@@ -80,6 +80,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final int PAUSED_FPS = 10;          // enough to see the long blink that resumes
     private static final String CALIBRATING = "כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה";
     private static final String PAUSED = "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
+    private static final String CALIBRATION_FAILED = "הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב";
     private static final String NO_FACE = "לא רואה פנים";
     private static final String NO_CAMERA = "המצלמה לא עונה. מנסה שוב";
 
@@ -104,6 +105,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private int cameraTries;        // reopening the camera without getting a picture
     private long lastFrameMs, flashUntilMs;
     private long errorMs;           // when an error was shown, 0 = none on the screen
+    private boolean calibrationFailed; // say it again after the centering that follows
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -190,7 +192,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // The screen changed: look for buttons again (for the magnet).
-        if (running) requestScan();
+        if (running && tracker != null) requestScan(); // not while the screen is off
     }
 
     @Override
@@ -272,6 +274,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         everSawFrame = false;
         noFaceShown = false;
         errorMs = 0;
+        calibrationFailed = false;
         cameraTries = 0;
         lastFaceMs = SystemClock.uptimeMillis();
         startTracker();
@@ -403,7 +406,12 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     };
 
     public void recenter() {
-        if (!running || controller == null || controller.isCalibrating()) return;
+        if (!running || controller == null) return;
+        calibrationFailed = false;
+        if (controller.isCalibrating()) { // it learns the middle anyway
+            status(CALIBRATING);
+            return;
+        }
         main.removeCallbacks(centerNow);
         main.postDelayed(centerNow, CENTER_DELAY_MS);
         status("מתמרכז: הסתכלו ישר על מרכז המסך");
@@ -415,6 +423,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך ללחוץ התחלה קודם");
             return;
         }
+        calibrationFailed = false;
         controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
         status(CALIBRATING);
     }
@@ -712,11 +721,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול נשמר. פועל");
                 break;
             case CALIBRATION_FAILED:
-                status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
+                calibrationFailed = true;
+                status(CALIBRATION_FAILED);
                 break;
             case RESUMED:
             case CENTERED: // can also happen while paused
-                status(stateText());
+                status(calibrationFailed && !controller.isPaused() ? CALIBRATION_FAILED : stateText());
+                calibrationFailed = false;
                 break;
         }
     }
@@ -863,7 +874,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         public void run() {
             if (menuView == null) return;
             boolean ranOut = menu.tick(SystemClock.uptimeMillis() / 1000.0);
-            if (ranOut) status("פועל");
+            if (ranOut) status(stateText());
             int[] s = screenSize();
             if (menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density) || ranOut) placeMenu(s);
             main.postDelayed(this, 500);
@@ -934,7 +945,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         // The screen may have turned, or an armed mode run out, since the last menuTick: redraw here too.
         boolean moved = menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
         if (menu.tick(now) || moved) placeMenu(s);
-        boolean wasOpen = menu.isOpen();
+        boolean wasOpen = menu.isOpen(), wasArmed = menu.isArmed();
         ActionMenu.Result r = menu.tap(now, a.x, a.y);
         if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
         placeMenu(s);
@@ -944,6 +955,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             if (wasOpen) requestScan();
         }
         performMenu(r, s);
+        if (wasArmed && !menu.isArmed()) status(stateText()); // done or cancelled: "where?" is over
         return true;
     }
 

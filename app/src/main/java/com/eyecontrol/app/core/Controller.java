@@ -208,7 +208,8 @@ public class Controller {
     /** False for a frame that would poison the filters (missing or NaN landmarks). */
     private static boolean usable(double t, float[] x, float[] y) {
         return !Double.isNaN(t) && !Double.isInfinite(t) && x != null && y != null
-                && x.length > Face.L_IRIS && y.length > Face.L_IRIS && Face.usable(x, y);
+                && x.length > Face.L_IRIS && y.length > Face.L_IRIS
+                && Face.usable(x, y); // else head() answers {0, 0} = "straight", and the cursor would jump
     }
 
     private static boolean finite(float[] v) {
