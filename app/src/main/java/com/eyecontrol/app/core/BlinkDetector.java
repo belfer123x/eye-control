@@ -43,11 +43,15 @@ public class BlinkDetector {
 
     public double minBlink = 0.40, winkMin = 0.30, freezeAfter = 0.20, refractory = 0.30;
     public boolean winks = false;
+    /** No frames for this long (face lost) = nobody knows what the eyes did: drop the closure in progress. */
+    public double maxGap = 0.4;
     final Eye right = new Eye(), left = new Eye();
 
     private Kind kind = Kind.NONE;
     private double since, lastEnd = -1e9, lastEvent = -1e9;
+    private double lastT = Double.NaN;
     private boolean pauseFired, moving;
+    private boolean waitOpen; // ignore closed eyes until they were seen open (we missed when they closed)
 
     /** Long close that pauses: always clearly longer than a click blink. */
     public double pauseHold() {
@@ -56,13 +60,29 @@ public class BlinkDetector {
 
     public List<Event> update(double t, float r, float l) {
         List<Event> events = new ArrayList<>();
+        if (Float.isNaN(r) || Float.isNaN(l)) return events; // bad frame = no frame
+        if (Math.abs(t - lastT) > maxGap) { // never true on the first frame (NaN)
+            boolean clockWentBack = t < lastT, inClosure = kind != Kind.NONE;
+            reset();
+            if (clockWentBack) {
+                waitOpen = inClosure;
+                lastEnd = lastEvent = -1e9;
+            }
+        }
+        lastT = t;
         boolean rClosed = r > right.closeThr(), lClosed = l > left.closeThr();
         boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
         right.learn(r, rOpen && lOpen, kind != Kind.NONE);
         left.learn(l, rOpen && lOpen, kind != Kind.NONE);
+        if (waitOpen && !rClosed && !lClosed) {
+            waitOpen = false;
+            if (moving) lastEnd = t;
+        }
         moving = !(rOpen && lOpen);
 
-        if (rClosed && lClosed) {
+        if (waitOpen) {
+            return events;
+        } else if (rClosed && lClosed) {
             if (kind != Kind.BOTH) {
                 // a blink often starts with one eye a frame early: keep that start time
                 if (kind == Kind.NONE) since = t;
@@ -94,6 +114,14 @@ public class BlinkDetector {
             lastEnd = t;
         }
         return events;
+    }
+
+    /** Drop a closure in progress; the eyes must be seen open before the next one counts. */
+    public void reset() {
+        kind = Kind.NONE;
+        pauseFired = false;
+        moving = false;
+        waitOpen = true;
     }
 
     /** True while an eye is closing/closed and briefly after: don't move the cursor then. */
