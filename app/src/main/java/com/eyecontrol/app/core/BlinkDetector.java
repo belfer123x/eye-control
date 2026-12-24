@@ -49,7 +49,7 @@ public class BlinkDetector {
 
     private Kind kind = Kind.NONE;
     private double since, lastEnd = -1e9, lastEvent = -1e9;
-    private double lastT = Double.NaN;
+    private double lastT = Double.NaN, lastShut;
     private boolean pauseFired, moving;
     private boolean waitOpen; // ignore closed eyes until they were seen open (we missed when they closed)
 
@@ -85,7 +85,8 @@ public class BlinkDetector {
         } else if (rClosed && lClosed) {
             if (kind != Kind.BOTH) {
                 // a blink often starts with one eye a frame early: keep that start time
-                if (kind == Kind.NONE) since = t;
+                // (but not that of a long wink: that would pause at once)
+                if (kind == Kind.NONE || t - since > 0.25) since = t;
                 kind = Kind.BOTH;
                 pauseFired = false;
             }
@@ -94,14 +95,17 @@ public class BlinkDetector {
             else if (lClosed && rOpen) { kind = Kind.LEFT; since = t; }
         }
 
-        if (kind == Kind.BOTH && !pauseFired && t - since >= pauseHold()) {
+        if (kind == Kind.BOTH && !pauseFired && rClosed && lClosed && t - since >= pauseHold()) {
             pauseFired = true;
             events.add(Event.TOGGLE_PAUSE);
             lastEvent = t;
         }
 
-        if (kind != Kind.NONE && rOpen && lOpen) {
-            double dur = t - since;
+        // Over when both are open, or when the lids stay half way (looking down after the blink).
+        if (rClosed || lClosed) lastShut = t;
+        boolean open = rOpen && lOpen;
+        if (kind != Kind.NONE && (open || t - lastShut > 0.15)) {
+            double dur = (open ? t : lastShut) - since;
             boolean ok = t - lastEvent >= refractory;
             if (kind == Kind.BOTH && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
                 events.add(Event.CLICK);
