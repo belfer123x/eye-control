@@ -176,6 +176,31 @@ public class AppTest {
     }
 
     @Test
+    public void screenOffStopsTheCameraAndTheTaps() {
+        service.startControl();
+        look(1.5, 0, 0, 0.05f);
+        look(0.3, 0, 0, 0.9f); // the eyes start to close, and the screen goes off
+        app.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_OFF));
+        ShadowLooper.idleMainLooper();
+        assertEquals("the camera is closed", androidx.lifecycle.Lifecycle.State.CREATED,
+                service.getLifecycle().getCurrentState());
+        look(0.6, 0, 0, 0.9f); // late camera results
+        look(0.5, 0, 0, 0.05f);
+        assertEquals(0, gestures().size());
+        assertTrue(service.isRunning());
+
+        app.sendBroadcast(new android.content.Intent(android.content.Intent.ACTION_SCREEN_ON));
+        ShadowLooper.idleMainLooper();
+        assertEquals("the camera is open again", androidx.lifecycle.Lifecycle.State.RESUMED,
+                service.getLifecycle().getCurrentState());
+        look(1.5, 0, 0, 0.05f);
+        assertEquals(0, gestures().size());
+        look(0.6, 0, 0, 0.9f);
+        look(0.5, 0, 0, 0.05f);
+        assertEquals("control goes on", 1, gestures().size());
+    }
+
+    @Test
     public void statusComesBackWithTheFace() {
         service.startControl();
         look(1.5, 0, 0, 0.05f);

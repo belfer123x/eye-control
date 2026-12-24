@@ -86,6 +86,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private WindowManager.LayoutParams cursorParams, targetParams;
     private int cursorSize, targetSize;
     private boolean running;
+    private boolean asleep; // the screen is off: no camera and no gestures until it is on again
     private long lastFaceMs, lastFrameMs, lastLiveMs;
     private boolean faceLost; // the status says there is no face
     private String lastStatus = "מוכן";
@@ -124,6 +125,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         public void onReceive(Context c, Intent i) {
             if (ACTION_STOP.equals(i.getAction())) stopControl();
             else if (ACTION_CENTER.equals(i.getAction())) recenter();
+            else if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) screenOff();
+            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) screenOn();
         }
     };
 
@@ -174,6 +177,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         panels = new PanelHost(this, wm, this::onPanelChanged);
         IntentFilter f = new IntentFilter(ACTION_STOP);
         f.addAction(ACTION_CENTER);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
         ContextCompat.registerReceiver(this, notificationReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
         scanThread = new HandlerThread("button-scan");
         scanThread.start();
@@ -230,6 +235,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         running = true;
+        asleep = false;
         faceLost = false;
         lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
         rotation = display().getRotation();
@@ -264,6 +270,34 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         hideCursor();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
+    }
+
+    /** Screen off (power button, lock): nobody means a tap now, and the camera must not keep watching. */
+    private void screenOff() {
+        if (!running || asleep) return;
+        asleep = true;
+        main.removeCallbacks(everySecond);
+        dropFace();
+        cursor.set(CursorView.State.NO_FACE, 0f);
+        hideTarget();
+        keepScreenOn(false);
+        lifecycle.setCurrentState(Lifecycle.State.CREATED); // closes the camera
+    }
+
+    /** Also on the lock screen, or someone who can't touch the phone couldn't unlock it. */
+    private void screenOn() {
+        if (!running || !asleep) return;
+        asleep = false;
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
+        lifecycle.setCurrentState(Lifecycle.State.RESUMED);
+        main.post(everySecond);
+        recenter(); // the phone was probably moved meanwhile
+    }
+
+    /** No face: half a blink or a held mouth from before must not count when it returns. */
+    private void dropFace() {
+        int[] s = screenSize();
+        controller.noFace(s[0], s[1]);
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -495,9 +529,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     @Override
     public void onNoFace(long timeMs) {
         main.post(() -> {
-            if (!running || controller == null) return;
+            if (!running || asleep || controller == null) return;
             DiagnosticsView.noFace(timeMs, screenSize());
             lastFrameMs = SystemClock.uptimeMillis();
+            dropFace();
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
             if (!faceLost && SystemClock.uptimeMillis() - lastFaceMs > 1500) {
                 faceLost = true;
@@ -515,7 +550,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
-        if (!running || controller == null || cursor == null) return;
+        if (!running || asleep || controller == null || cursor == null) return;
         lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
         keepScreenOn(true);
         if (faceLost) {
