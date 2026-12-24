@@ -73,6 +73,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final long STALL_MS = 8000;         // no picture for this long: open the camera again
     private static final long STALL_RETRY_MS = 30_000; // and then once in a while
     private static final long TAP_FLASH_MS = 250;
+    private static final int PAUSED_FPS = 10;          // enough to see the long blink that resumes
     private static final String CALIBRATING = "כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה";
     private static final String PAUSED = "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
     private static final String NO_FACE = "לא רואה פנים";
@@ -92,6 +93,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private int cursorSize, targetSize;
     private boolean running;
     private long lastFaceMs, lastLiveMs;
+    private int orientation;
     private int session;            // changes with every tracker start/stop: old callbacks are ignored
     private boolean everSawFrame;   // since the user pressed start
     private boolean noFaceShown;    // the "no face" status is on the screen now
@@ -198,6 +200,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!running || cursor == null) return;
         moveCursor(cursorParams.x + cursorSize / 2f, cursorParams.y + cursorSize / 2f);
         hideTarget(); // the next frame puts it in the right place
+        if (c.orientation != orientation) recenter(); // the camera is on another side of the screen now
+        orientation = c.orientation;
     }
 
     /** The service was turned off in the phone settings: let go of everything now. */
@@ -260,6 +264,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             return;
         }
         running = true;
+        orientation = getResources().getConfiguration().orientation;
         everSawFrame = false;
         noFaceShown = false;
         errorMs = 0;
@@ -387,11 +392,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (running) requestScan();
     }
 
+    /** The head may still point at the button that asked for this: give it a moment to turn to the middle. */
+    private static final long CENTER_DELAY_MS = 1000;
+    private final Runnable centerNow = () -> {
+        if (running && controller != null) controller.requestCenter();
+    };
+
     public void recenter() {
-        if (running && controller != null) {
-            controller.requestCenter();
-            status("מתמרכז: הסתכלו ישר על מרכז המסך");
-        }
+        if (!running || controller == null || controller.isCalibrating()) return;
+        main.removeCallbacks(centerNow);
+        main.postDelayed(centerNow, CENTER_DELAY_MS);
+        status("מתמרכז: הסתכלו ישר על מרכז המסך");
     }
 
     /** 5-dot calibration of the head range. */
@@ -463,6 +474,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     private void hideCursor() {
         hideTarget();
+        hideKeyboard();
         hideMenu();
         if (cursor != null) {
             try {
@@ -549,7 +561,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
             @Override
             public void onButtons(List<float[]> rects) {
-                if (controller != null) controller.snapper.setTargets(menuTargets(rects));
+                appButtons = rects;
+                if (keyboard != null) keyboard.refresh(); // the focused field may have changed
+                updateMagnet();
             }
 
             @Override
@@ -595,6 +609,15 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         public void onError(String message) {
             main.post(() -> trackerFailed(id, message));
         }
+
+        @Override
+        public void onRecovered() {
+            main.post(() -> {
+                if (!running || id != session) return;
+                errorMs = 0;
+                status(stateText());
+            });
+        }
     }
 
     /** False = a late result of a tracker that was already stopped. */
@@ -631,6 +654,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         keepScreenOn(true);
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
+        if (tracker != null) tracker.setMaxFps(o.paused ? PAUSED_FPS : 0); // paused: save battery
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
@@ -655,6 +679,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     private void perform(Controller.Action a, int[] screen) {
         if (menuTook(a, screen)) return;
+        if (keyboardTook(a)) return;
         switch (a.type) {
             case TAP:
                 gesture(a.x, a.y, a.x, a.y, 60);
@@ -675,7 +700,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
-                status("הכיול נשמר. עכשיו הסתכלו ישר על מרכז המסך");
+                status("הכיול נשמר. פועל");
                 break;
             case CALIBRATION_FAILED:
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
@@ -792,7 +817,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
         placeMenu(s);
         if (menu.isOpen() != wasOpen) {
-            controller.snapper.setTargets(menuTargets(new ArrayList<>()));
+            appButtons = new ArrayList<>(); // the app below may be different now
+            updateMagnet();
             if (wasOpen) requestScan();
         }
         performMenu(r, s);
@@ -834,6 +860,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 break;
             case SWIPE_LEFT:
                 gesture(w * 0.80f, h / 2, w * 0.20f, h / 2, 250);
+                break;
+            case KEYBOARD:
+                toggleKeyboard();
                 break;
             case CENTER:
                 recenter();
@@ -897,6 +926,60 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             dragEndsMs = 0;
             status("הגרירה לא הצליחה. אפשר לנסות שוב");
         }
+    }
+
+    // ---- keyboard
+
+    private KeyboardOverlay keyboard;
+    private List<float[]> appButtons = new ArrayList<>(); // from the last scan
+
+    /** The magnet pulls to the app's buttons, the open keyboard's keys, and the menu. */
+    private void updateMagnet() {
+        if (controller == null) return;
+        controller.snapper.setTargets(menuTargets(keyboard == null ? appButtons : keyboard.targetsWith(appButtons)));
+    }
+
+    private void toggleKeyboard() {
+        if (keyboard == null) keyboard = new KeyboardOverlay(this);
+        if (keyboard.isShown()) {
+            keyboard.hide();
+        } else {
+            keyboard.show();
+            raiseMenuAndCursor();
+        }
+        updateMagnet();
+        requestScan();
+    }
+
+    private void hideKeyboard() {
+        if (keyboard != null) keyboard.hide();
+        appButtons = new ArrayList<>();
+    }
+
+    /** Windows are stacked in the order they were added: put the menu and the cursor above the new keyboard. */
+    private void raiseMenuAndCursor() {
+        try {
+            if (menuView != null) {
+                wm.removeViewImmediate(menuView);
+                wm.addView(menuView, menuParams);
+            }
+            if (cursor != null) {
+                wm.removeViewImmediate(cursor);
+                wm.addView(cursor, cursorParams);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot raise the cursor", e);
+        }
+    }
+
+    /** Taps on the keyboard type and never reach the app below. */
+    private boolean keyboardTook(Controller.Action a) {
+        if (keyboard == null || !keyboard.isShown()) return false;
+        if (a.type != Controller.ActionType.TAP && a.type != Controller.ActionType.LONG_PRESS) return false;
+        if (!keyboard.handleTap(a.x, a.y)) return false;
+        updateMagnet(); // other keys, or closed
+        requestScan();
+        return true;
     }
 
     private void status(String text) {

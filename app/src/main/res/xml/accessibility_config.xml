@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- canRetrieveWindowContent: needed only to find where buttons are, for the magnet.
+<!-- canRetrieveWindowContent: needed to find where buttons are, for the magnet,
+     and to write into the focused text field while the big keyboard is open.
      The app has no internet permission, so nothing leaves the phone. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeWindowsChanged"

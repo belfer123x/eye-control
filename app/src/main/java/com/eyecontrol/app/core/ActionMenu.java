@@ -20,7 +20,7 @@ public class ActionMenu {
         LONG_PRESS("לחיצה ארוכה"), DOUBLE_TAP("לחיצה כפולה"), DRAG("גרירה"),
         SCROLL_UP("גלילה למעלה"), SCROLL_DOWN("גלילה למטה"),
         SWIPE_RIGHT("החלקה ימינה"), SWIPE_LEFT("החלקה שמאלה"),
-        CENTER("מרכוז"), PAUSE("השהיה"), CLOSE("סגירה");
+        KEYBOARD("מקלדת"), CENTER("מרכוז"), PAUSE("השהיה"), CLOSE("סגירה");
 
         public final String label;
 
@@ -32,7 +32,7 @@ public class ActionMenu {
     /** What the service should do. NOTHING = the menu used the tap, send nothing to the app below. */
     public enum Kind {
         NOTHING, TAP, LONG_PRESS, DOUBLE_TAP, DRAG, BACK, HOME, RECENTS, NOTIFICATIONS,
-        SCROLL_UP, SCROLL_DOWN, SWIPE_RIGHT, SWIPE_LEFT, CENTER, PAUSE
+        SCROLL_UP, SCROLL_DOWN, SWIPE_RIGHT, SWIPE_LEFT, KEYBOARD, CENTER, PAUSE
     }
 
     public static class Result {

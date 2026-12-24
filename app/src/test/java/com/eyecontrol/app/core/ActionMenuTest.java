@@ -96,7 +96,7 @@ public class ActionMenuTest {
                 seen.add(r.kind);
             }
         }
-        assertEquals(10, seen.size());
+        assertEquals(11, seen.size());
     }
 
     @Test

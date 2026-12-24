@@ -124,6 +124,11 @@ public class Calibrator {
         return Math.max(MIN_GAIN, Math.min(MAX_GAIN, screen / head));
     }
 
+    /** The head {yaw, pitch} while looking at the first dot = the middle of the screen. Only after result() gave gains. */
+    public float[] center() {
+        return new float[] {median(yaws[0], count[0]), median(pitches[0], count[0])};
+    }
+
     /** The learned gains, or null if a dot got no data or the head barely moved. */
     public Gains result() {
         if (!isDone() || failed) return null;

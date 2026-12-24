@@ -106,6 +106,7 @@ public class Controller {
     private final float[][] centerFrames = new float[CENTER_FRAMES][]; // last good frames {yaw, pitch, gx, gy}
     private int centerCount;
     private double centerStart = Double.NaN;
+    private boolean centered; // a neutral pose was learned
     private double lastT = Double.NaN;
     private int lastW, lastH;
     private float yaw0, pitch0, gx0, gy0;
@@ -135,7 +136,7 @@ public class Controller {
 
     /** Look straight at the middle of the screen; the next frames become the new center. */
     public void requestCenter() {
-        if (calibrator.isRunning()) return; // it ends with centering anyway, and this would spoil its dots
+        if (calibrator.isRunning()) return; // it learns the middle anyway, and this would spoil its dots
         beginCenter();
     }
 
@@ -147,7 +148,7 @@ public class Controller {
 
     /** Start the 5-dot calibration (needs a face). */
     public void startCalibration(double t) {
-        centering = false; // the calibration ends with centering
+        centering = false; // the calibration learns the middle too
         calibrator.begin(t);
     }
 
@@ -255,6 +256,7 @@ public class Controller {
                 gx0 = centerMedian(2, n);
                 gy0 = centerMedian(3, n);
                 centering = false;
+                centered = true;
                 resetFilters();
                 restartGestures();
                 if (blink.frozen(t)) blink.reset(); // eyes closed all along: not a click in the middle
@@ -281,11 +283,19 @@ public class Controller {
                 Calibrator.Gains g = calibrator.result();
                 if (g != null) {
                     config.gains = g;
+                    // The head still points at the last dot, so centering now would learn a wrong
+                    // middle. The first dot was in the middle: take the neutral pose from it.
+                    float[] c = calibrator.center();
+                    yaw0 = c[0];
+                    pitch0 = c[1];
+                    centered = true;
+                    resetFilters();
+                    restartGestures();
                     o.actions.add(new Action(ActionType.CALIBRATED, curX, curY));
                 } else {
                     o.actions.add(new Action(ActionType.CALIBRATION_FAILED, curX, curY));
+                    if (!centered) beginCenter(); // else the middle from before is still good
                 }
-                beginCenter(); // dots done: look at the middle again
             }
             return finish(o);
         }

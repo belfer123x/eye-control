@@ -31,7 +31,7 @@ public final class Prefs {
 
     static final Num SENSITIVITY = new Num("sensitivity", 1.0f, 0.4f, 2.4f);
     static final Num SMOOTHING = new Num("smoothing", 0.5f, 0f, 1f);
-    static final Num BLINK_SECONDS = new Num("blink_seconds", 0.40f, 0.25f, 1.0f);
+    static final Num BLINK_SECONDS = new Num("blink_seconds", 0.40f, 0.35f, 1.0f);
     static final Num SNAP_STRENGTH = new Num("snap_strength", 0.6f, 0.1f, 1f);
     static final Num DWELL_SECONDS = new Num("dwell_seconds", 1.2f, 0.6f, 3.0f);
 
