@@ -44,7 +44,19 @@ public class Controller {
 
         /** One Euro minimum cutoff (Hz) for the smoothing slider. */
         public double minCutoff() {
-            return 3.0 * Math.pow(0.05, Math.max(0, Math.min(1, smoothing)));
+            return 3.0 * less();
+        }
+
+        /**
+         * One Euro speed factor (per px/s). It has to go down with the slider too: hand
+         * shake looks like speed, and a high value switches the smoothing off.
+         */
+        public double beta() {
+            return 0.01 * less();
+        }
+
+        private double less() { // 1 .. 0.05
+            return Math.pow(0.05, Math.max(0, Math.min(1, smoothing)));
         }
     }
 
@@ -117,8 +129,8 @@ public class Controller {
 
     private void resetFilters() {
         appliedSmoothing = config.smoothing;
-        fx = new OneEuroFilter(config.minCutoff(), 0.01);
-        fy = new OneEuroFilter(config.minCutoff(), 0.01);
+        fx = new OneEuroFilter(config.minCutoff(), config.beta());
+        fy = new OneEuroFilter(config.minCutoff(), config.beta());
         stabilizer = new Stabilizer(config.deadZonePx);
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
         dwell.disarm();

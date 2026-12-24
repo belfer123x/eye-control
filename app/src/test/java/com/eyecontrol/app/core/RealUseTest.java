@@ -324,6 +324,43 @@ public class RealUseTest {
         }
     }
 
+    // ---------------------------------------------------------------- smoothing
+
+    /** How far (px) the cursor wanders in 20 s when only the hand and the camera shake. */
+    static double wander(float smoothing) {
+        Controller.Config cfg = new Controller.Config();
+        cfg.smoothing = smoothing;
+        cfg.snap = false;
+        Sim s = started(cfg);
+        java.util.Random r = new java.util.Random(4);
+        double shake = 0;
+        float lo = H, hi = 0;
+        for (int i = 0; i < 600; i++) {
+            shake = 0.5 * shake + 0.2 * r.nextGaussian(); // degrees
+            s.run(1 / FPS, 0, shake, OPEN);
+            lo = Math.min(lo, s.last.y);
+            hi = Math.max(hi, s.last.y);
+        }
+        return hi - lo;
+    }
+
+    @Test
+    public void smoothingSettingReallySteadiesTheCursor() {
+        double none = wander(0f), middle = wander(0.5f), max = wander(1f);
+        assertTrue(none + " > " + middle + " > " + max, middle < 0.9 * none && max < 0.6 * none);
+    }
+
+    @Test
+    public void defaultSmoothingStillFollowsQuickTurns() {
+        Sim s = started(new Controller.Config());
+        turn(s, 0.3, 0, 0, 4, 0);
+        s.run(0.15, 4, 0, OPEN);
+        float soon = s.last.x;
+        s.run(2, 4, 0, OPEN);
+        assertEquals("there within 0.15 s of the turn", s.last.x, soon, W * 0.03f);
+        assertTrue(soon > W * 0.65);
+    }
+
     // ---------------------------------------------------------------- slow phone
 
     @Test
