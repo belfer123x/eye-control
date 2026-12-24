@@ -21,6 +21,12 @@ import java.util.Arrays;
  *    where it was, so there is no jump); once the recent average has stayed
  *    put for settleSeconds it becomes still again.
  *
+ * If the noise estimate is too low (the camera got noisier in a darker room,
+ * or the mapping changed), the noise looks like movement and the cursor would
+ * never come to rest, so it would never learn the noise either. So a "move"
+ * that goes on for more than LEARN_MOVING seconds also teaches the noise, from
+ * the change of the change between frames: that ignores a steady head turn.
+ *
  * update(t, x, y) uses the same values for both; update(t, raw, smoothed)
  * decides on the raw values and shows the smoothed ones while moving.
  */
@@ -36,18 +42,22 @@ public class Stabilizer {
     /** Sigmas of change (between 8-frame averages) that still count as moving. */
     static final float SETTLE_K = 3f;
     static final int WINDOW = 16, NOISE_FRAMES = 300;
+    /** The newest this many noise samples also give an estimate, so more noise shows within ~2 s. */
+    static final int RECENT_FRAMES = 60;
     static final float GLIDE_SECONDS = 0.08f;
     /** While still, the shown cursor eases toward the (refining) anchor this slowly. */
     static final float EASE_SECONDS = 0.2f;
     /** While still, keep averaging this many frames since the stop, so the cursor settles where the head points. */
     static final int REFINE_FRAMES = 30;
+    /** Moving longer than this (s): maybe it is only noise we underestimate, so learn from it too. */
+    static final double LEARN_MOVING = 0.5;
 
     private boolean started, moving, leftBefore;
     private float ax, ay;
     /** How many raw frames the anchor is worth (its own noise). */
     private float anchorFrames;
     private float refX, refY;
-    private double lastMove;
+    private double lastMove, moveStart;
     private float glideX, glideY, outX, outY;
     private int framesSinceMove;
     private double sumX, sumY;
@@ -82,8 +92,9 @@ public class Stabilizer {
             return new float[] {outX, outY};
         }
         boolean rest = started && !moving;
-        nx.add(rawX, rest && rawX > minX && rawX < maxX);
-        ny.add(rawY, rest && rawY > minY && rawY < maxY);
+        boolean longMove = started && moving && t - moveStart > LEARN_MOVING;
+        nx.add(rawX, (rest || longMove) && rawX > minX && rawX < maxX, longMove);
+        ny.add(rawY, (rest || longMove) && rawY > minY && rawY < maxY, longMove);
         bx[bPos] = rawX;
         by[bPos] = rawY;
         bPos = (bPos + 1) % WINDOW;
@@ -124,7 +135,7 @@ public class Stabilizer {
             leftBefore = false;
             refX = mean(bx, bLen);
             refY = mean(by, bLen);
-            lastMove = t;
+            lastMove = moveStart = t;
             framesSinceMove = 0;
             sumX = sumY = 0;
             startGlide(t, sx, sy);
@@ -230,8 +241,13 @@ public class Stabilizer {
 
     /** The pointing gain changed by this factor (sensitivity slider): so did the noise in pixels. */
     public void scaleNoise(float f) {
-        nx.scale(f);
-        ny.scale(f);
+        scaleNoise(f, f);
+    }
+
+    /** The pointing gains changed by these factors per axis (a new calibration). */
+    public void scaleNoise(float fx, float fy) {
+        nx.scale(fx);
+        ny.scale(fy);
     }
 
     /** The mapping changed in a way that can't be scaled (new calibration): measure the noise again. */
@@ -252,23 +268,38 @@ public class Stabilizer {
      * Per-frame noise of one coordinate, from the frame-to-frame changes while
      * the cursor rests (the largest 10% are dropped, so a slow drift or a
      * twitch barely counts). Long memory: a noisy estimate means false moves.
+     * The larger of that and the estimate from the newest RECENT_FRAMES
+     * samples counts, so the camera getting noisier is noticed quickly.
      */
     static final class Noise {
         private final float[] d2 = new float[NOISE_FRAMES];
         private final float[] tmp = new float[NOISE_FRAMES];
         private int len, pos;
-        private float prev;
-        private boolean hasPrev;
+        private float prev, prev2;
+        private boolean hasPrev, hasPrev2;
         private float cached = -1;
 
         void add(float v, boolean record) {
-            if (hasPrev && record) {
+            add(v, record, false);
+        }
+
+        /**
+         * @param record keep this frame's change as a noise sample
+         * @param second use the change of the change instead, which a steady move doesn't
+         *               affect (for frames that may be part of a move)
+         */
+        void add(float v, boolean record, boolean second) {
+            if (record && hasPrev && (!second || hasPrev2)) {
                 float d = v - prev;
-                d2[pos] = d * d;
+                // a change of white noise has 2 sigma^2, a change of a change 6 sigma^2: store as 2
+                float sq = second ? (d - (prev - prev2)) * (d - (prev - prev2)) / 3f : d * d;
+                d2[pos] = sq;
                 pos = (pos + 1) % NOISE_FRAMES;
                 len = Math.min(len + 1, NOISE_FRAMES);
                 cached = -1;
             }
+            prev2 = prev;
+            hasPrev2 = hasPrev;
             prev = v;
             hasPrev = true;
         }
@@ -278,18 +309,29 @@ public class Stabilizer {
             if (len < 8) return 0f;
             if (cached >= 0) return cached;
             System.arraycopy(d2, 0, tmp, 0, len);
-            Arrays.sort(tmp, 0, len);
-            int m = Math.max(1, (int) (len * 0.9f));
+            float all = trimmed(len);
+            if (len > RECENT_FRAMES) {
+                for (int i = 0; i < RECENT_FRAMES; i++) tmp[i] = d2[(pos - 1 - i + NOISE_FRAMES) % NOISE_FRAMES];
+                all = Math.max(all, trimmed(RECENT_FRAMES));
+            }
+            cached = all;
+            return cached;
+        }
+
+        /** Sigma from the first n values of tmp, dropping their largest 10%. */
+        private float trimmed(int n) {
+            Arrays.sort(tmp, 0, n);
+            int m = Math.max(1, (int) (n * 0.9f));
             double s = 0;
             for (int i = 0; i < m; i++) s += tmp[i];
             // lowest 90% of a squared normal average 0.623 of the full mean; a change has twice the variance
-            cached = (float) Math.sqrt(s / m / 0.623 / 2);
-            return cached;
+            return (float) Math.sqrt(s / m / 0.623 / 2);
         }
 
         void scale(float f) {
             for (int i = 0; i < len; i++) d2[i] *= f * f;
             prev *= f;
+            prev2 *= f;
             cached = -1;
         }
 
@@ -300,7 +342,7 @@ public class Stabilizer {
         void clear() {
             len = 0;
             pos = 0;
-            hasPrev = false;
+            hasPrev = hasPrev2 = false;
             cached = -1;
         }
     }

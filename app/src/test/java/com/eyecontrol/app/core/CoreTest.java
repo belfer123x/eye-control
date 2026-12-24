@@ -60,8 +60,9 @@ public class CoreTest {
         b.put("eyeBlinkLeft", 0.1f);
         SyntheticFace open = new SyntheticFace();
         float[] s = Face.blinkScores(open.x, open.y, b);
-        assertEquals(0.9f, s[0], 1e-6f);
-        assertEquals(0.1f, s[1], 1e-6f);
+        // the image is mirrored, so MediaPipe's "right" is the user's left ({right, left} here)
+        assertEquals(0.1f, s[0], 1e-6f);
+        assertEquals(0.9f, s[1], 1e-6f);
         float[] so = Face.blinkScores(open.x, open.y, null);
         assertTrue(so[0] < 0.1f && so[1] < 0.1f);
         SyntheticFace shut = new SyntheticFace(0, 0, 0, 0, 0.04);
@@ -431,7 +432,7 @@ public class CoreTest {
         }
         assertTrue(s.types().toString(), s.types().contains(Controller.ActionType.CALIBRATED));
         assertTrue(s.c.config.gains != null);
-        s.run(1, 0, 0, eyes(0.05f));               // recenter after the dots
+        s.run(2, 0, 0, eyes(0.05f));               // recenter after the dots
         s.run(2, 5.5, 4.5, eyes(0.05f));           // just past the calibrated range
         assertTrue("x " + s.last.x, s.last.x >= W - 2);
         assertTrue("y " + s.last.y, s.last.y >= H - 2);
@@ -463,5 +464,189 @@ public class CoreTest {
         s.c.requestCenter();
         s.run(1.5, 7, 0, eyes(0.05f));
         assertEquals(W / 2f, s.last.x, 15);
+    }
+
+    // ---------------------------------------------------------------- Real-life interruptions
+
+    static long count(Sim s, Controller.ActionType type) {
+        return s.types().stream().filter(a -> a == type).count();
+    }
+
+    @Test
+    public void losingTheFaceWithEyesClosedDoesNothing() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(0.1, 0, 0, eyes(0.9f));
+        s.t += 0.8;                       // no face for 0.8 s
+        s.run(0.5, 0, 0, eyes(0.05f));
+        assertEquals(List.of(Controller.ActionType.CENTERED), s.types());
+        s.run(0.1, 0, 0, eyes(0.9f));
+        s.t += 3;                         // no face for 3 s
+        s.run(0.1, 0, 0, eyes(0.9f));
+        s.run(0.5, 0, 0, eyes(0.05f));
+        assertEquals(List.of(Controller.ActionType.CENTERED), s.types());
+    }
+
+    @Test
+    public void oneEyeStuckClosedDoesNotPauseOrFreeze() {
+        BlinkDetector d = new BlinkDetector();
+        // the far eye reads "closed" on a big head turn; then one natural blink
+        List<BlinkDetector.Event> ev = blinks(d, new double[][] {
+            {1, .05, .05}, {1.4, .9, .05}, {.15, .9, .9}, {3, .9, .05}});
+        assertTrue("" + ev, ev.isEmpty());
+        assertFalse("cursor must not stay frozen", d.frozen(5.5));
+    }
+
+    @Test
+    public void longBlinkClicksEvenIfOneEyeStaysShutAfter() {
+        BlinkDetector d = new BlinkDetector();
+        d.winks = true;
+        assertEquals(List.of(BlinkDetector.Event.CLICK), blinks(d, new double[][] {
+            {1, .05, .05}, {.6, .9, .9}, {.6, .9, .05}, {1, .05, .05}}));
+    }
+
+    @Test
+    public void noDwellTapWithoutMovingAfterCenteringPauseOrLostFace() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = new Sim(cfg);
+        s.run(3, 0, 0, eyes(0.05f));      // looking at the middle to center
+        assertEquals(0, count(s, Controller.ActionType.TAP));
+        s.run(0.5, 6, 0, eyes(0.05f));    // on the way: no tap yet
+        s.t += 2;                         // face lost
+        s.run(0.3, 6, 0, eyes(0.05f));
+        assertEquals(0, count(s, Controller.ActionType.TAP));
+        s.run(2, 6, 0, eyes(0.9f));       // pause
+        s.run(1, 6, 0, eyes(0.05f));
+        s.run(2, 6, 0, eyes(0.9f));       // resume
+        s.run(3, 6, 0, eyes(0.05f));
+        assertEquals(1, count(s, Controller.ActionType.RESUMED));
+        assertEquals(0, count(s, Controller.ActionType.TAP));
+        s.run(3, -4, 0, eyes(0.05f));     // moved: dwell works again
+        assertEquals(1, count(s, Controller.ActionType.TAP));
+    }
+
+    @Test
+    public void blinkTapIsNotRepeatedByDwell() {
+        Controller.Config cfg = new Controller.Config();
+        cfg.dwellClicks = true;
+        Sim s = new Sim(cfg);
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(0.9, 6, 0, eyes(0.05f));
+        s.run(0.5, 6, 0, eyes(0.9f));
+        s.run(3, 6, 0, eyes(0.05f));
+        assertEquals(1, count(s, Controller.ActionType.TAP));
+    }
+
+    /** Runs the dots like a person would. Leaves the head pointing at the last dot. */
+    static void dots(Sim s, double lostFaceAtDot3) {
+        double[][] pose = {{0, 0}, {-8, 0}, {8, 0}, {0, -6}, {0, 6}};
+        s.c.startCalibration(s.t);
+        boolean lost = false;
+        for (int guard = 0; s.c.isCalibrating() && guard < 2000; guard++) {
+            int i = s.last.calibIndex < 0 ? 0 : s.last.calibIndex;
+            if (i == 3 && !lost) {
+                lost = true;
+                s.t += lostFaceAtDot3;
+            }
+            s.run(1 / FPS, pose[i][0], pose[i][1], eyes(0.05f));
+        }
+    }
+
+    @Test
+    public void centerAfterCalibrationIsNotTheLastDot() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        dots(s, 0);
+        s.run(0.7, 0, 6, eyes(0.05f));    // it takes a moment to look back from the bottom dot
+        s.run(2, 0, 0, eyes(0.05f));
+        assertEquals(H / 2f, s.last.y, 20);
+    }
+
+    @Test
+    public void recenterWaitsForTheHeadToComeBack() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(1, 7, 0, eyes(0.05f));      // pointing at the recenter button
+        s.c.requestCenter();
+        s.run(0.7, 7, 0, eyes(0.05f));
+        s.run(2, 0, 0, eyes(0.05f));
+        assertEquals(W / 2f, s.last.x, 20);
+    }
+
+    @Test
+    public void calibrationSurvivesLosingTheFace() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        dots(s, 4);
+        assertTrue(s.types().toString(), s.types().contains(Controller.ActionType.CALIBRATED));
+    }
+
+    @Test
+    public void cursorStaysOnScreenAfterRotation() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(2, 0, 12, eyes(0.05f));     // bottom of the tall screen
+        s.c.setPaused(true);
+        Controller.Output o = s.c.update(s.t, SyntheticFace.head(0, 12).x, SyntheticFace.head(0, 12).y,
+                eyes(0.05f), H, W);
+        assertTrue("y " + o.y, o.y <= W - 1);
+    }
+
+    /** Average cursor movement per frame (px) with the head still and a noisy camera. */
+    static double shake(float smoothing) {
+        Controller.Config cfg = new Controller.Config();
+        cfg.smoothing = smoothing;
+        Sim s = new Sim(cfg);
+        Random rnd = new Random(5);
+        double path = 0;
+        float px = 0, py = 0;
+        for (int i = 0; i < 300; i++) {
+            s.run(1 / FPS, rnd.nextGaussian() * 0.3, rnd.nextGaussian() * 0.3, eyes(0.05f));
+            if (i > 60) path += Math.hypot(s.last.x - px, s.last.y - py);
+            px = s.last.x;
+            py = s.last.y;
+        }
+        return path / 239;
+    }
+
+    /** Average jitter (px, |change of the change| per frame) while the head turns slowly, noisy camera. */
+    static double jitterWhileMoving(float smoothing) {
+        Controller.Config cfg = new Controller.Config();
+        cfg.smoothing = smoothing;
+        Sim s = new Sim(cfg);
+        Random rnd = new Random(5);
+        s.run(1, 0, 0, eyes(0.05f));
+        double sum = 0;
+        float x1 = s.last.x, x2 = s.last.x;
+        for (int i = 0; i < 120; i++) { // 4 s to turn 4 degrees
+            s.run(1 / FPS, 4.0 * i / 120 + rnd.nextGaussian() * 0.3, rnd.nextGaussian() * 0.3, eyes(0.05f));
+            if (i >= 2) sum += Math.abs(s.last.x - 2 * x1 + x2);
+            x2 = x1;
+            x1 = s.last.x;
+        }
+        return sum / 118;
+    }
+
+    @Test
+    public void smoothingSliderReallySteadiesTheCursor() {
+        // A still head: the stabilizer holds the cursor still at any setting (it used to shake
+        // the same at any setting, see the One Euro speed term in Controller.Config.beta).
+        for (float smoothing : new float[] {0f, 0.5f, 1f}) {
+            assertEquals("still head, smoothing " + smoothing, 0, shake(smoothing), 0.1);
+        }
+        // A moving head: more smoothing = clearly less jitter.
+        double low = jitterWhileMoving(0f), mid = jitterWhileMoving(0.5f), high = jitterWhileMoving(1f);
+        assertTrue(low + " " + mid + " " + high, mid < low * 0.6 && high < mid * 0.6);
+    }
+
+    @Test
+    public void defaultSmoothingStillFollowsQuickly() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(0.25, 5, 0, eyes(0.05f));
+        float soon = s.last.x;
+        s.run(2, 5, 0, eyes(0.05f));
+        assertEquals(s.last.x, soon, 0.1f * (s.last.x - W / 2f));
     }
 }

@@ -144,6 +144,39 @@ public class CursorTest {
     }
 
     @Test
+    public void cameraGettingNoisierDoesNotShakeTheCursorForGood() {
+        // e.g. the room gets darker: the noise looks like movement at first, but the cursor
+        // must learn it and come to rest again
+        for (double factor : new double[] {2, 3}) {
+            Sim s = new Sim();
+            s.noise = 0.3;
+            s.run(10, 0, 0);
+            s.noise = 0.3 * factor;
+            s.run(4, 0, 0);
+            s.resetPath();
+            s.run(5, 0, 0);
+            assertTrue("noise x" + factor + ": wandered " + Math.round(s.path) + " px", s.path < 15);
+        }
+    }
+
+    @Test
+    public void restingAfterACalibrationStaysStill() {
+        // a new calibration changes the noise in pixels: the cursor must still come to rest
+        for (double noise : new double[] {0.5, 1.0}) {
+            Sim s = new Sim();
+            s.noise = noise;
+            s.run(3, 0, 0);
+            s.calibrate(new double[][] {{0, 0}, {-6, 0}, {6, 0}, {0, -5}, {0, 5}});
+            assertTrue(s.types().toString(), s.types().contains(Controller.ActionType.CALIBRATED));
+            s.turn(0.5, 0, 5, 0, 0);
+            s.run(2, 0, 0);
+            s.resetPath();
+            s.run(5, 0, 0);
+            assertTrue("noise " + noise + ": wandered " + Math.round(s.path) + " px", s.path < 15);
+        }
+    }
+
+    @Test
     public void draggingTheSmoothingSliderDoesNotJumpTheCursor() {
         Controller.Config cfg = new Controller.Config();
         Sim s = new Sim(cfg);
@@ -333,23 +366,32 @@ public class CursorTest {
     }
 
     @Test
-    public void rotatingTheScreenKeepsTheCursorOnIt() {
+    public void rotatingTheScreenRecentersAndKeepsTheCursorOnIt() {
+        // The camera moves to another side of the screen, so the old "straight ahead" is
+        // wrong: the cursor waits in the middle of the new screen while it centers again.
         Sim s = new Sim();
         s.noise = 0.5;
         s.run(1, 0, 0);
         s.turn(0.3, 0, 0, 5, 5);
         s.run(1.5, 5, 5);
-        float fx = s.last.x / W, fy = s.last.y / H;
         assertTrue(s.last.y > H * 0.75);
         s.w = H;                                // rotate to landscape
         s.h = W;
-        s.run(0.1, 5, 5);
-        assertTrue("x on screen: " + s.last.x, s.last.x >= 0 && s.last.x <= s.w - 1);
-        assertTrue("y on screen: " + s.last.y, s.last.y >= 0 && s.last.y <= s.h - 1);
-        assertEquals("same place on the screen (x)", fx, s.last.x / s.w, 0.03);
-        assertEquals("same place on the screen (y)", fy, s.last.y / s.h, 0.03);
+        for (int i = 0; i < 60; i++) {
+            s.frame(5, 5, 0.05f);
+            assertTrue("x on screen: " + s.last.x, s.last.x >= 0 && s.last.x <= s.w - 1);
+            assertTrue("y on screen: " + s.last.y, s.last.y >= 0 && s.last.y <= s.h - 1);
+        }
+        long centered = s.types().stream().filter(a -> a == Controller.ActionType.CENTERED).count();
+        assertEquals(s.types().toString(), 2, centered);
+        assertEquals("middle of the new screen (x)", s.w / 2f, s.last.x, s.w * 0.05f);
+        assertEquals("middle of the new screen (y)", s.h / 2f, s.last.y, s.h * 0.05f);
+        s.turn(0.3, 5, 5, 12, 5);               // and it follows the head from there
+        s.run(1, 12, 5);
+        assertTrue("follows the head: " + s.last.x, s.last.x > s.w * 0.75);
         // rotated while paused (eyes closed long): the cursor must still be on the screen
-        s.run(2.0, 5, 5);
+        s.turn(0.3, 12, 5, 5, 5);
+        s.run(1.5, 5, 5);
         for (int i = 0; i < 60; i++) s.frame(5, 5, 0.95f);
         s.run(0.5, 5, 5);
         assertTrue(s.c.isPaused());
@@ -358,6 +400,7 @@ public class CursorTest {
         s.run(0.2, 5, 5);
         assertTrue("x on screen while paused: " + s.last.x, s.last.x <= W - 1);
         assertTrue("y on screen while paused: " + s.last.y, s.last.y <= H - 1);
+        assertTrue("still paused", s.c.isPaused());
         Controller.Output nf = s.c.noFace(W, H);
         assertTrue("noFace on screen: " + nf.x + "," + nf.y, nf.x <= W - 1 && nf.y <= H - 1);
     }

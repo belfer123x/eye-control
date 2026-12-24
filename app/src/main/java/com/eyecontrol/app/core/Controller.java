@@ -9,11 +9,16 @@ import java.util.Map;
  * and actions out. The accessibility service only draws the cursor and
  * performs the actions this returns.
  *
- * Pointing: the head (nose direction) moves the cursor. The first frames after
- * start (or after requestCenter) are the "neutral" pose = screen center.
- * A 5-dot calibration (startCalibration) learns how far this user turns their
- * head each way. Optionally the eyes (iris position) add to it, and a magnet
+ * Pointing: the head (nose direction) moves the cursor. Shortly after start
+ * (or about a second after requestCenter, or after the screen rotates) the pose
+ * becomes "neutral" = screen center. A 5-dot calibration (startCalibration)
+ * learns how far this user turns their head each way, and its center dot gives
+ * the neutral pose. Optionally the eyes (iris position) add to it, and a magnet
  * (Snapper) pulls the cursor onto nearby buttons.
+ *
+ * When the face is gone for a while (MAX_GAP), nothing that was in progress
+ * (a dwell, a mouth or brow hold, a blink, centering, a calibration dot) may
+ * finish from what happened before the gap.
  */
 public class Controller {
 
@@ -45,6 +50,17 @@ public class Controller {
         /** One Euro minimum cutoff (Hz) for the smoothing slider. */
         public double minCutoff() {
             return 3.0 * Math.pow(0.05, Math.max(0, Math.min(1, smoothing)));
+        }
+
+        /**
+         * One Euro speed coefficient (per px/s): how much the smoothing lets go during a
+         * fast move. Small, and it shrinks with the slider too: with phone-camera landmark
+         * noise the measured speed of a still head is already hundreds of px/s, so a
+         * bigger value would switch the smoothing off and the slider would do almost
+         * nothing. (0.0014 at the default.)
+         */
+        public double beta() {
+            return 0.004 * Math.pow(0.125, Math.max(0, Math.min(1, smoothing)));
         }
     }
 
@@ -83,16 +99,18 @@ public class Controller {
     /** Map slightly past the screen so edges and corners are reached before the head's limit. */
     static final float REACH = 1.15f;
     static final int CENTER_FRAMES = 10;
+    /**
+     * After requestCenter or a rotation: time (s) to look back at the middle from the
+     * button or the notification. (At start there is no wait: the camera takes about
+     * that long to start anyway.)
+     */
+    static final double CENTER_DELAY = 1.0;
+    /** No face for longer than this (s) = whatever was going on (dwell, hold, centering) is void. */
+    static final double MAX_GAP = 0.5;
     /** The unsmoothed target may go this far (screen fraction) past an edge. */
     static final float EDGE_MARGIN = 0.08f;
     /** How far the nose tip sticks out in front of the outer eye corners, in eye-corner distances (typical face). */
     static final float NOSE_DEPTH = 0.45f;
-    /**
-     * One Euro speed coefficient (per px/s). Small: with phone-camera landmark
-     * noise the measured speed of a resting head is already hundreds of px/s,
-     * and a bigger value would switch the smoothing off at rest.
-     */
-    static final double BETA = 0.001;
 
     public final Config config;
     public final BlinkDetector blink = new BlinkDetector();
@@ -107,6 +125,9 @@ public class Controller {
 
     private boolean paused;
     private int centerLeft = CENTER_FRAMES;
+    private double centerWait = 0;             // this centering waits so long before it collects
+    private double centerSince = Double.NaN;   // its first frame
+    private double lastT = Double.NaN;
     private float[] sum = new float[4];
     private float yaw0, pitch0, gx0, gy0;
     private float[] first = new float[4];
@@ -130,19 +151,30 @@ public class Controller {
 
     private void resetFilters() {
         appliedSmoothing = config.smoothing;
-        fx = new OneEuroFilter(config.minCutoff(), BETA);
-        fy = new OneEuroFilter(config.minCutoff(), BETA);
+        fx = new OneEuroFilter(config.minCutoff(), config.beta());
+        fy = new OneEuroFilter(config.minCutoff(), config.beta());
         stabilizer.reset(); // keeps the measured landmark noise
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
+        dwell.disarm(); // no dwell tap where the cursor starts: it has to be aimed first
     }
 
-    /** Look straight at the middle of the screen; the next frames become the new center. */
+    /**
+     * Look straight at the middle of the screen; the pose about a second from now
+     * becomes the new center. During the calibration dots: center first, then the
+     * dots start again.
+     */
     public void requestCenter() {
+        restartCentering();
+        centerWait = CENTER_DELAY;
+    }
+
+    private void restartCentering() {
         centerLeft = CENTER_FRAMES;
+        centerSince = Double.NaN;
         sum = new float[4];
     }
 
-    /** Start the 5-dot calibration (needs a face). */
+    /** Start the 5-dot calibration (needs a face). If centering is going on, the dots come after it. */
     public void startCalibration(double t) {
         calibrator.begin(t);
     }
@@ -165,7 +197,7 @@ public class Controller {
 
     /** Call when the camera sees no face this frame. */
     public Output noFace(int screenW, int screenH) {
-        checkScreen(screenW, screenH);
+        if (checkScreen(screenW, screenH)) rotated(screenW, screenH);
         Output o = new Output();
         o.hasFace = false;
         o.paused = paused;
@@ -183,23 +215,31 @@ public class Controller {
     public Output update(double t, float[] x, float[] y, Map<String, Float> blend, int screenW, int screenH) {
         Output o = new Output();
         o.hasFace = true;
-        checkScreen(screenW, screenH);
+        if (checkScreen(screenW, screenH)) rotated(screenW, screenH);
         if (curX < 0) {
             curX = outX = screenW / 2f;
             curY = outY = screenH / 2f;
         }
+        if (t - lastT > MAX_GAP) afterGap();
+        lastT = t;
         if (appliedSmoothing != config.smoothing) {
             // slider moved: change the filters' strength in place (a reset would jump)
             appliedSmoothing = config.smoothing;
-            fx.setMinCutoff(config.minCutoff());
-            fy.setMinCutoff(config.minCutoff());
+            fx.setParams(config.minCutoff(), config.beta());
+            fy.setParams(config.minCutoff(), config.beta());
         }
         if (!sameGains(appliedGains, config.gains)) {
-            // new calibration: the pixel noise per axis changes unevenly, learn it again
+            // New calibration: the noise in pixels changes with the gains. Unevenly between
+            // the two sides of an axis, so scale by the average; it keeps learning at rest.
+            // (Not cleared: with no estimate at all, noise would look like moves and the
+            // cursor would never rest to learn it again.)
+            float[] before = axisGains(appliedGains), after = axisGains(config.gains);
+            float sx = after[0] / before[0], sy = after[1] / before[1];
+            if (finite(sx) && finite(sy) && sx > 0 && sy > 0) stabilizer.scaleNoise(sx, sy);
+            else stabilizer.clearNoise();
             appliedGains = config.gains;
-            appliedSensitivity = config.sensitivity;
-            stabilizer.clearNoise();
-        } else if (appliedSensitivity != config.sensitivity) {
+        }
+        if (appliedSensitivity != config.sensitivity) {
             // the noise in pixels grows and shrinks with the sensitivity
             if (appliedSensitivity > 0 && config.sensitivity > 0) {
                 stabilizer.scaleNoise(config.sensitivity / appliedSensitivity);
@@ -224,11 +264,37 @@ public class Controller {
         // averages and filters: one NaN there would freeze the cursor for good
         boolean headOk = finite(head[0]) && finite(head[1])
                 && (!config.useEyes || (finite(gaze[0]) && finite(gaze[1])));
+        // the neutral pose and the calibration also keep the eyes' pose
+        boolean poseOk = headOk && finite(gaze[0]) && finite(gaze[1]);
 
-        // 1. Centering: average a few frames of the neutral pose.
+        // Blinks, on every frame: the detector also keeps learning the eyes.
+        // Eyes closed with the mouth wide open is a yawn: no click, no pause.
+        float jaw = Face.blend(blend, "jawOpen");
+        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
+        List<BlinkDetector.Event> events = blink.update(t, bs[0], bs[1]);
+        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
+        boolean yawn = yawning;
+        if (!blink.closing()) yawning = false;
+
+        // Long close = pause / resume, also while centering (not during the calibration dots).
+        if (!yawn && !calibrator.isRunning() && events.contains(BlinkDetector.Event.TOGGLE_PAUSE)) {
+            paused = !paused;
+            o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
+        }
+
+        if (centerLeft > 0 || calibrator.isRunning()) {
+            // no dwell or scroll from what the head does meanwhile, nor from holds before it
+            dwell.disarm();
+            mouth.reset();
+            brows.reset();
+        }
+
+        // 1. Centering: wait for the head to get to the middle, then average a few frames.
         if (centerLeft > 0) {
             o.centering = true;
-            if (!headOk) return finish(o);
+            if (calibrator.isRunning()) calibrator.begin(t); // its dots come after this
+            if (Double.isNaN(centerSince)) centerSince = t;
+            if (t - centerSince < centerWait || !poseOk) return finish(o);
             sum[0] += head[0];
             sum[1] += head[1];
             sum[2] += gaze[0];
@@ -254,8 +320,7 @@ public class Controller {
 
         // 2. Calibration: show dots, record head angles, no clicks.
         if (calibrator.isRunning()) {
-            blink.update(t, bs[0], bs[1]); // keep learning the eyes
-            calibrator.update(t, head[0], head[1], headOk && !blink.frozen(t));
+            calibrator.update(t, head[0], head[1], gaze[0], gaze[1], poseOk && !blink.frozen(t));
             if (calibrator.isRunning()) {
                 int i = calibrator.target();
                 o.calibIndex = i;
@@ -266,30 +331,33 @@ public class Controller {
                 Calibrator.Gains g = calibrator.result();
                 if (g != null) {
                     config.gains = g;
+                    // The head is still at the last dot now, so don't center here:
+                    // the center dot already told us what "straight ahead" is.
+                    float[] c = calibrator.center();
+                    yaw0 = c[0];
+                    pitch0 = c[1];
+                    gx0 = c[2];
+                    gy0 = c[3];
+                    // The filters keep running: the cursor glides from where it stood to where
+                    // the head points now, like any move. (A fresh start at the last dot would
+                    // take part of the turn back to the middle as a resting point.)
+                    dwell.disarm();
                     o.actions.add(new Action(ActionType.CALIBRATED, curX, curY));
                 } else {
                     o.actions.add(new Action(ActionType.CALIBRATION_FAILED, curX, curY));
                 }
-                requestCenter(); // dots done: look at the middle again
             }
             return finish(o);
         }
 
-        // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
-        //    Eyes closed with the mouth wide open is a yawn: no click, no pause.
-        float jaw = Face.blend(blend, "jawOpen");
-        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
-        List<BlinkDetector.Event> events = blink.update(t, bs[0], bs[1]);
-        if (blink.closing() && jaw > YAWN_JAW) yawning = true;
+        // 3. Blinks -> click / long press. Taps go where the cursor is shown.
         for (BlinkDetector.Event e : events) {
-            if (yawning) continue;
-            if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
-                paused = !paused;
-                o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
-            } else if (!paused && config.blinkClicks) {
+            if (e != BlinkDetector.Event.TOGGLE_PAUSE && !yawn && !paused && config.blinkClicks) {
                 o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
+                dwell.disarm(); // this spot was just clicked: dwell must not click it again
             }
         }
+        if (paused || !config.dwellClicks) dwell.disarm();
 
         // 4. Move the cursor (not while paused or while the eyes are closing).
         float[] p = headOk ? target(head, gaze, yaw0, pitch0, gx0, gy0, screenW, screenH) : null;
@@ -305,8 +373,6 @@ public class Controller {
                 o.actions.add(new Action(ActionType.TAP, outX, outY));
             }
         }
-
-        if (!blink.closing()) yawning = false;
 
         // 5. Face gestures -> scroll. Not while the eyes are closed (a click blink,
         //    a pause, a yawn): those often move the jaw or brows too.
@@ -331,10 +397,36 @@ public class Controller {
         return finish(o);
     }
 
-    /** Screen rotated (or resized): keep the cursor at the same place relative to the screen. */
-    private void checkScreen(int w, int h) {
-        if (w <= 0 || h <= 0) return;
-        if (lastW > 0 && (w != lastW || h != lastH)) {
+    /**
+     * The face was gone for a while: nobody saw what it did, so nothing half done may
+     * finish. (The blink detector counts only the closed time it saw, and a
+     * calibration dot starts again by itself.)
+     */
+    private void afterGap() {
+        dwell.disarm();
+        mouth.reset();
+        brows.reset();
+        if (centerLeft > 0) centerSince = Double.NaN; // wait for the head again
+    }
+
+    /**
+     * The screen rotated: the camera is now at another side of the screen, so the old
+     * "straight ahead" is wrong. Show the cursor in the middle and center again.
+     */
+    private void rotated(int w, int h) {
+        curX = outX = w / 2f;
+        curY = outY = h / 2f;
+        requestCenter();
+    }
+
+    /**
+     * Screen rotated (or resized): scale what is kept in pixels (filters, noise) so
+     * the cursor stays on it. Returns true if the size changed.
+     */
+    private boolean checkScreen(int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        boolean changed = lastW > 0 && (w != lastW || h != lastH);
+        if (changed) {
             float sx = w / (float) lastW, sy = h / (float) lastH;
             if (curX >= 0) {
                 curX = clamp(curX * sx, 0, w - 1);
@@ -349,6 +441,7 @@ public class Controller {
         }
         lastW = w;
         lastH = h;
+        return changed;
     }
 
     /**
@@ -411,6 +504,12 @@ public class Controller {
         if (v < m) return 0;
         if (v > max - m) return max;
         return clamp(v, 0, max);
+    }
+
+    /** Average gain per axis {x, y} (the defaults before calibration). */
+    private static float[] axisGains(Calibrator.Gains g) {
+        if (g == null) return new float[] {HEAD_GAIN_X, HEAD_GAIN_Y};
+        return new float[] {(g.left + g.right) / 2f, (g.up + g.down) / 2f};
     }
 
     private static boolean sameGains(Calibrator.Gains a, Calibrator.Gains b) {

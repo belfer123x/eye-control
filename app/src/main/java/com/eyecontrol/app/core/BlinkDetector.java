@@ -23,6 +23,14 @@ import java.util.List;
  * have opened during them. Lids that stay half closed become the new "open"
  * level within about a second, and the cursor is not frozen meanwhile.
  *
+ * A click counts only the time both eyes were really shut: lids that open
+ * slowly, or stay half down, don't make a natural blink long. When one eye
+ * opens and the other lags or stays shut, the closure is over a moment later
+ * (and may still be a click). An eye that rests (nearly) shut, far more than
+ * the other (a lid that doesn't open, an eye hidden by hair or glasses or
+ * turned away from the camera), is left out: closures then go by the other
+ * eye alone, so that eye can still click and pause.
+ *
  * While an eye is closing, frozen() is true so the cursor doesn't jump.
  */
 public class BlinkDetector {
@@ -40,6 +48,8 @@ public class BlinkDetector {
     static final double END_SLACK = 0.15;
     /** Not open, but no closure, for longer than this = the lids rest lower now: adapt, don't freeze. */
     static final double SETTLE = 0.3;
+    /** An eye whose open level is this much above the other eye's stays shut: it is left out. */
+    static final float STUCK = 0.4f;
 
     /** One eye's learned open / closed levels. */
     static final class Eye {
@@ -98,7 +108,7 @@ public class BlinkDetector {
 
     private Kind kind = Kind.NONE;
     private double since, lastEnd = -1e9, lastEvent = -1e9, lastT = -1e9;
-    private double lastClosedT, lastBothClosedT, movingSince, openEnd;
+    private double lastClosedT, lastBothClosedT, lastShutT, movingSince, openEnd;
     private boolean pauseFired, moving, deep;
     private float peakR, peakL;
 
@@ -127,13 +137,25 @@ public class BlinkDetector {
         dt = Math.max(0, Math.min(dt, 0.1)); // a long gap is not a long time of learning
         lastT = t;
 
-        boolean rClosed = r > right.closeThr(), lClosed = l > left.closeThr();
-        boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
+        // Each eye learns from its own scores, but an eye that stays shut is left out of the
+        // closures: the other eye then stands for both (er/el and vr/vl below).
+        boolean bothLookOpen = r < right.openThr() && l < left.openThr();
+        Eye er = right, el = left;
+        float vr = r, vl = l;
+        if (right.open > left.open + STUCK) {
+            er = left;
+            vr = l;
+        } else if (left.open > right.open + STUCK) {
+            el = right;
+            vl = r;
+        }
+        boolean rClosed = vr > er.closeThr(), lClosed = vl > el.closeThr();
+        boolean rOpen = vr < er.openThr(), lOpen = vl < el.openThr();
         boolean bothOpen = rOpen && lOpen;
         // an eye that was already half closed before this closure began (droopy lid) keeps adapting
         boolean gesture = kind == Kind.BOTH || (winks && kind != Kind.NONE);
-        right.learn(t, dt, r, bothOpen, gesture && right.notOpenSince >= since - ONSET);
-        left.learn(t, dt, l, bothOpen, gesture && left.notOpenSince >= since - ONSET);
+        right.learn(t, dt, r, bothLookOpen, gesture && right.notOpenSince >= since - ONSET);
+        left.learn(t, dt, l, bothLookOpen, gesture && left.notOpenSince >= since - ONSET);
         if (!bothOpen && !moving) movingSince = t;
         moving = !bothOpen;
 
@@ -141,15 +163,17 @@ public class BlinkDetector {
         if ((kind == Kind.RIGHT || kind == Kind.LEFT) && t - since >= (winks ? pauseHold() : SETTLE)) {
             kind = Kind.NONE;
         }
-        // Both eyes only half closed for a while (squint, smile): not a closure anymore.
+        // Both eyes not shut together for a while, but not both open either: one eye opened
+        // and the other lags or stays shut, or the lids stay half down (squint, smile,
+        // looking down). The closure is over; only the time both were shut counts.
         if (kind == Kind.BOTH && !bothOpen && t - lastBothClosedT > SETTLE) {
-            kind = Kind.NONE;
+            end(t, events, false); // the cursor waited long enough: no extra freeze
         }
 
         if (rClosed && lClosed) {
             // both eyes must have been open just now: a fast close, not a slow squint
             // (counted from the first frame not open, so dropped frames don't make it slow)
-            double leftOpen = Math.min(right.firstNotOpenT, left.firstNotOpenT);
+            double leftOpen = Math.min(er.firstNotOpenT, el.firstNotOpenT);
             boolean fast = t - leftOpen <= ONSET;
             if (kind != Kind.BOTH && fast) {
                 // a blink often starts with one eye a frame early: keep that start time
@@ -157,19 +181,19 @@ public class BlinkDetector {
                 kind = Kind.BOTH;
                 pauseFired = false;
                 deep = false;
-                lastBothClosedT = t;
+                lastBothClosedT = lastShutT = t;
                 peakR = peakL = 0;
                 openEnd = leftOpen;
             }
-            if (r > right.deepThr() && l > left.deepThr()) deep = true;
+            if (vr > er.deepThr() && vl > el.deepThr()) deep = true;
         } else if (kind == Kind.NONE) {
-            if (rClosed && lOpen && t - right.firstNotOpenT <= ONSET) { kind = Kind.RIGHT; since = t; }
-            else if (lClosed && rOpen && t - left.firstNotOpenT <= ONSET) { kind = Kind.LEFT; since = t; }
+            if (rClosed && lOpen && t - er.firstNotOpenT <= ONSET) { kind = Kind.RIGHT; since = t; }
+            else if (lClosed && rOpen && t - el.firstNotOpenT <= ONSET) { kind = Kind.LEFT; since = t; }
         }
         if (kind == Kind.BOTH) {
-            peakR = Math.max(peakR, r);
-            peakL = Math.max(peakL, l);
-            if (right.stays(r, peakR) && left.stays(l, peakL)) lastBothClosedT = t;
+            peakR = Math.max(peakR, vr);
+            peakL = Math.max(peakL, vl);
+            if (er.stays(vr, peakR) && el.stays(vl, peakL)) lastBothClosedT = lastShutT = t;
         }
         // Must get from open to deep quickly; shallow or slow (lids lowered, squint): not a closure.
         if (kind == Kind.BOTH && !deep && t - openEnd > DEEP_WITHIN) kind = Kind.NONE;
@@ -181,21 +205,28 @@ public class BlinkDetector {
             lastEvent = t;
         }
 
-        if (kind != Kind.NONE && bothOpen) {
-            // after a frame gap the eyes may have opened any time during it: don't count the gap
-            double dur = Math.min(t, lastClosedT + END_SLACK) - since;
-            boolean ok = t - lastEvent >= refractory;
-            if (kind == Kind.BOTH && deep && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
-                events.add(Event.CLICK);
-                lastEvent = t;
-            } else if (winks && kind != Kind.BOTH && dur >= winkMin && dur < pauseHold() && ok) {
-                events.add(Event.WINK);
-                lastEvent = t;
-            }
-            kind = Kind.NONE;
-            lastEnd = t;
-        }
+        if (kind != Kind.NONE && bothOpen) end(t, events, true);
         return events;
+    }
+
+    /** The closure is over: a click or a wink if it was one. opened = both eyes just opened. */
+    private void end(double t, List<Event> events, boolean opened) {
+        // Only the time the eyes were seen shut counts, plus a little for the gap to the
+        // next frame (after a frame gap the eyes may have opened any time during it).
+        // For both eyes "shut" means near this closure's peak, so lids that open slowly or
+        // stay half down don't make a quick blink long.
+        double last = kind == Kind.BOTH ? lastShutT : lastClosedT;
+        double dur = Math.min(t, last + END_SLACK) - since;
+        boolean ok = t - lastEvent >= refractory;
+        if (kind == Kind.BOTH && deep && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
+            events.add(Event.CLICK);
+            lastEvent = t;
+        } else if (winks && kind != Kind.BOTH && dur >= winkMin && dur < pauseHold() && ok) {
+            events.add(Event.WINK);
+            lastEvent = t;
+        }
+        kind = Kind.NONE;
+        if (opened) lastEnd = t; // the cursor waits a moment while the eyes open
     }
 
     /** True while both eyes are in a closure (a possible click or pause). */

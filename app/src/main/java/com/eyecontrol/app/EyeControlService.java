@@ -69,6 +69,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final String ACTION_STOP = "com.eyecontrol.app.STOP";
     private static final String ACTION_CENTER = "com.eyecontrol.app.CENTER";
     private static final int MAX_NODES = 600;
+    /** No frame at all for this long = another app has the camera (a video call). */
+    private static final long NO_FRAMES_MS = 4000;
+    /** Keep the screen on until this long after the last face. */
+    private static final long SCREEN_ON_MS = 60_000;
 
     private static volatile EyeControlService instance;
     private static StatusListener statusListener;
@@ -83,8 +87,25 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private WindowManager.LayoutParams cursorParams, targetParams;
     private int cursorSize, targetSize;
     private boolean running;
-    private long lastFaceMs, lastLiveMs;
-    private int lastRotation = -1;
+    private long lastFaceMs, lastFrameMs, lastLiveMs;
+    private boolean faceLost; // the status says there is no face
+    private String lastStatus = "מוכן";
+    private int rotation;
+
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int id) {
+        }
+
+        @Override
+        public void onDisplayRemoved(int id) {
+        }
+
+        @Override
+        public void onDisplayChanged(int id) {
+            if (id == Display.DEFAULT_DISPLAY) checkRotation();
+        }
+    };
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -99,12 +120,19 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
     };
 
-    private final Runnable periodicScan = new Runnable() {
+    private final Runnable everySecond = new Runnable() {
         @Override
         public void run() {
             if (!running) return;
-            requestScan();
-            main.postDelayed(this, 1000); // some apps change without telling us
+            requestScan(); // some apps change without telling us
+            long now = SystemClock.uptimeMillis();
+            if (!faceLost && now - lastFrameMs > NO_FRAMES_MS) {
+                faceLost = true;
+                cursor.set(CursorView.State.NO_FACE, 0f);
+                status("אין תמונה מהמצלמה. אולי אפליקציה אחרת משתמשת בה");
+            }
+            if (now - lastFaceMs > SCREEN_ON_MS) keepScreenOn(false);
+            main.postDelayed(this, 1000);
         }
     };
 
@@ -117,7 +145,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public static void setStatusListener(StatusListener l) {
         statusListener = l;
         EyeControlService s = instance;
-        if (s != null) s.status(s.running ? "פועל" : "מוכן");
+        if (s != null) s.status(s.lastStatus);
     }
 
     public boolean isRunning() {
@@ -164,6 +192,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         if (scanThread != null) scanThread.quitSafely();
         instance = null;
+        status("השירות כבוי");
         lifecycle.setCurrentState(Lifecycle.State.DESTROYED);
         super.onDestroy();
     }
@@ -183,32 +212,45 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך לאשר מצלמה קודם");
             return;
         }
-        Prefs.load(this, config);
-        controller = new Controller(config);
         try {
             startAsForeground();
         } catch (RuntimeException e) {
             // e.g. Android 14+ refuses a camera foreground service when the app isn't on screen.
             // Without this the whole service crashes and Android may turn it off.
-            status("לא הצלחתי להפעיל את המצלמה: " + e.getMessage());
+            status("שגיאה: אנדרואיד לא אישר להפעיל. לפתוח את האפליקציה ולנסות שוב (" + e.getMessage() + ")");
             return;
         }
+        Prefs.load(this, config);
+        controller = new Controller(config);
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
-        tracker = new FaceTracker(this, this, this);
-        lastRotation = -1;
-        tracker.start();
         running = true;
-        lastFaceMs = SystemClock.uptimeMillis();
-        main.post(periodicScan);
-        status(Prefs.hasGains(this) ? "פועל: הסתכלו ישר על מרכז המסך"
-                : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת");
+        faceLost = false;
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
+        rotation = display().getRotation();
+        DisplayManager dm = getSystemService(DisplayManager.class);
+        dm.registerDisplayListener(displayListener, main);
+        tracker = createTracker(rotation);
+        tracker.start();
+        main.post(everySecond);
+        status("פועל: הסתכלו ישר על מרכז המסך");
+    }
+
+    /** Tests replace the camera here. */
+    FaceTracker createTracker(int rotation) {
+        return new FaceTracker(this, this, this, rotation);
+    }
+
+    private String runningText() {
+        if (controller.isPaused()) return "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
+        return Prefs.hasGains(this) ? "פועל" : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת";
     }
 
     public void stopControl() {
         if (!running) return;
         running = false;
-        main.removeCallbacks(periodicScan);
+        main.removeCallbacks(everySecond);
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (tracker != null) tracker.stop();
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
@@ -227,10 +269,25 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     public void recenter() {
-        if (running && controller != null) {
-            controller.requestCenter();
-            status("מתמרכז: הסתכלו ישר על מרכז המסך");
+        if (!running || controller == null) {
+            status("צריך ללחוץ התחלה קודם");
+            return;
         }
+        controller.requestCenter();
+        status("מתמרכז: הסתכלו ישר על מרכז המסך");
+    }
+
+    /**
+     * The camera doesn't turn with the screen, so after a rotation "up" and "straight
+     * ahead" change: turn the camera frames and center again.
+     */
+    private void checkRotation() {
+        if (!running) return;
+        int r = display().getRotation();
+        if (r == rotation) return;
+        rotation = r;
+        if (tracker != null) tracker.setRotation(r);
+        recenter();
     }
 
     /** 5-dot calibration of the head range. */
@@ -343,6 +400,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (cursor != null && cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
     }
 
+    /**
+     * Android turns the screen off when nobody touches it, and someone who
+     * can't touch it can't turn it on again. So it stays on while a face is there.
+     */
+    private void keepScreenOn(boolean on) {
+        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        if (cursor == null || on == ((cursorParams.flags & flag) != 0)) return;
+        cursorParams.flags ^= flag;
+        if (cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
+    }
+
     /** Full screen size in pixels for the current rotation (same coordinates as gestures). */
     @SuppressWarnings("deprecation")
     private int[] screenSize() {
@@ -371,9 +439,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /**
      * Clickable things on screen, as {left, top, right, bottom} in screen pixels.
-     * Runs on the scan thread. Which nodes count is decided by core/TargetFilter.
+     * Runs on the scan thread (tests call it directly). Which nodes count, and which
+     * are hidden under a dialog, the keyboard or the shade, is decided by core/TargetFilter.
      */
-    private List<float[]> findButtons() {
+    List<float[]> findButtons() {
         int[] s = screenSize();
         TargetFilter filter = new TargetFilter(s[0], s[1]);
         Rect r = new Rect();
@@ -420,24 +489,33 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onNoFace(long timeMs) {
         main.post(() -> {
             if (!running || controller == null) return;
+            lastFrameMs = SystemClock.uptimeMillis();
+            checkRotation(); // a sideways face is hard to find
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
-            if (SystemClock.uptimeMillis() - lastFaceMs > 1500) status("לא רואה פנים");
+            if (!faceLost && SystemClock.uptimeMillis() - lastFaceMs > 1500) {
+                faceLost = true;
+                status("לא רואה פנים");
+            }
         });
     }
 
     @Override
-    public void onError(String message) {
-        main.post(() -> status("שגיאה: " + message));
+    public void onError(String message, boolean fatal) {
+        main.post(() -> {
+            if (fatal) stopControl(); // don't leave a dead cursor on the screen
+            status("שגיאה: " + message);
+        });
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
-        lastFaceMs = SystemClock.uptimeMillis();
-        int rotation = display().getRotation();
-        if (rotation != lastRotation && tracker != null) {
-            lastRotation = rotation; // the phone turned: keep camera frames upright for the new screen
-            tracker.setTargetRotation(rotation);
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
+        keepScreenOn(true);
+        if (faceLost) {
+            faceLost = false;
+            status(runningText());
         }
+        checkRotation(); // in case the display listener missed it
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
         moveCursor(o.x, o.y);
@@ -478,19 +556,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case SCROLL_UP:
                 gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
                 break;
-            case PAUSED:
-                status("בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך");
-                break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
-                status("הכיול נשמר. עכשיו הסתכלו ישר על מרכז המסך");
+                status("הכיול נשמר. פועל");
                 break;
             case CALIBRATION_FAILED:
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
+            case PAUSED:
             case RESUMED:
             case CENTERED:
-                status("פועל");
+                status(runningText());
                 break;
         }
     }
@@ -506,6 +582,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void status(String text) {
+        lastStatus = text;
         StatusListener l = statusListener;
         if (l != null) l.onStatus(text, running);
     }

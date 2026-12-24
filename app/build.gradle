@@ -39,6 +39,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    testOptions {
+        unitTests.includeAndroidResources = true
+    }
+
     // keep the face model uncompressed so MediaPipe can map it
     androidResources {
         noCompress 'task'
@@ -56,4 +60,5 @@ dependencies {
     implementation 'com.google.mediapipe:tasks-vision:0.10.14'
 
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1' // runs the service and the screen without a phone
 }
