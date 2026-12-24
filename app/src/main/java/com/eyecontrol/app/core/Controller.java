@@ -116,7 +116,8 @@ public class Controller {
     /** Mouth open longer than this = that is how it rests, not a yawn. */
     static final double YAWN_MAX = 8.0;
     private double jawFrom = Double.NaN;
-    private boolean yawn; // the mouth opened during this blink
+    private boolean yawn;   // the mouth opened during this blink
+    private boolean yawned; // still open after it
 
     public Controller(Config config) {
         this.config = config;
@@ -309,8 +310,7 @@ public class Controller {
         float jaw = Face.blend(blend, "jawOpen");
         if (jaw < 0.45f) jawFrom = Double.NaN;
         else if (Double.isNaN(jawFrom)) jawFrom = t;
-        boolean eyesBusy = blink.frozen(t);
-        if (!eyesBusy) yawn = false;
+        if (!blink.frozen(t)) yawn = false;
         if (t - jawFrom < YAWN_MAX) yawn = true;
 
         // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
@@ -355,7 +355,9 @@ public class Controller {
 
         // 5. Face gestures -> scroll.
         if (!paused && config.faceScroll) {
-            if (blink.frozen(t) && blink.clickProgress(t) >= 0.5f) mouth.reset(); // yawn: close the mouth first
+            if (Double.isNaN(jawFrom)) yawned = false;
+            else if (yawn && blink.clickProgress(t) >= 0.5f) yawned = true;
+            if (yawned) mouth.reset(); // no scroll until the mouth closes
             else if (mouth.update(t, jaw)) {
                 o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
                 dwell.clicked(curX, curY); // something else is under the cursor now
