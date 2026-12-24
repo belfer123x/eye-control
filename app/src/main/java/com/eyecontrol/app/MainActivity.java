@@ -51,6 +51,11 @@ public class MainActivity extends Activity {
         col.addView(text("בהגדרות: אפליקציות שהורדת > שליטה עם העיניים > להפעיל.", 13));
         restricted = text("אם מופיע \"הגדרה מוגבלת\": לסגור את ההודעה, ואז הגדרות > אפליקציות > שליטה עם העיניים > ⋮ > \"הרשאה להגדרות מוגבלות\", ולנסות שוב.", 13);
         col.addView(restricted);
+        // Xiaomi's own background limits may stop the app and switch its service off.
+        if ("Xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) { // Redmi and POCO too
+            col.addView(text("בטלפון Xiaomi, Redmi או POCO השליטה עלולה להיעצר מעצמה. כדי למנוע את זה: להפעיל \"הפעלה אוטומטית\" (Autostart), לבחור בחיסכון בסוללה \"ללא הגבלות\" (No restrictions), ולנעול את האפליקציה במסך האפליקציות האחרונות.", 13));
+            col.addView(button("פתיחת הגדרות האפליקציה", v -> openAppSettings()));
+        }
 
         col.addView(header("2. הפעלה"));
         runState = text("", 15);
@@ -139,8 +144,7 @@ public class MainActivity extends Activity {
         if (perms.length > 0 && !hasCamera()
                 && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
             say("לאישור המצלמה: הרשאות > מצלמה > לאשר");
-            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", getPackageName(), null)));
+            openAppSettings();
         }
     }
 
@@ -161,6 +165,11 @@ public class MainActivity extends Activity {
         if (s != null && s.isRunning()) return s;
         say(s == null ? "קודם צריך להפעיל את שירות הנגישות" : "קודם צריך ללחוץ \"התחלה\"");
         return null;
+    }
+
+    private void openAppSettings() {
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getPackageName(), null)));
     }
 
     private void say(String s) {

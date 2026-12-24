@@ -2,6 +2,7 @@ package com.eyecontrol.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -14,6 +15,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.TextView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -21,6 +23,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBuild;
 import org.robolectric.shadows.ShadowToast;
 
 /** The main screen and the cursor's drawing, on a simulated Android. */
@@ -42,6 +45,16 @@ public class ScreenTest {
         return button(a.findViewById(android.R.id.content), start);
     }
 
+    private static boolean shows(View v, String part) {
+        if (v instanceof TextView && ((TextView) v).getText().toString().contains(part)) return true;
+        if (v instanceof ViewGroup) {
+            for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+                if (shows(((ViewGroup) v).getChildAt(i), part)) return true;
+            }
+        }
+        return false;
+    }
+
     @Test
     public void calibrateAndCenterSayWhatIsMissing() {
         Activity a = Robolectric.setupActivity(MainActivity.class);
@@ -60,6 +73,25 @@ public class ScreenTest {
         Intent i = shadowOf((Application) RuntimeEnvironment.getApplication()).getNextStartedActivity();
         assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, i.getAction());
         assertEquals("package:" + a.getPackageName(), i.getDataString());
+    }
+
+    @Test
+    public void xiaomiPhonesAreToldWhatToSetAndOpenTheAppsSettings() {
+        ShadowBuild.setManufacturer("XIAOMI");
+        Activity a = Robolectric.setupActivity(MainActivity.class);
+        button(a, "פתיחת הגדרות האפליקציה").performClick();
+        Intent i = shadowOf((Application) RuntimeEnvironment.getApplication()).getNextStartedActivity();
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, i.getAction());
+        assertEquals("package:" + a.getPackageName(), i.getDataString());
+        assertTrue(shows(a.findViewById(android.R.id.content), "Autostart"));
+    }
+
+    @Test
+    public void otherPhonesDoNotShowTheXiaomiAdvice() {
+        ShadowBuild.setManufacturer("samsung");
+        Activity a = Robolectric.setupActivity(MainActivity.class);
+        assertNull(button(a, "פתיחת הגדרות האפליקציה"));
+        assertFalse(shows(a.findViewById(android.R.id.content), "Autostart"));
     }
 
     @Test
