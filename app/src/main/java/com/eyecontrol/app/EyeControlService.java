@@ -185,7 +185,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // The screen changed: look for buttons again (for the magnet).
-        if (running) requestScan();
+        if (running && tracker != null) requestScan(); // not while the screen is off
     }
 
     @Override
