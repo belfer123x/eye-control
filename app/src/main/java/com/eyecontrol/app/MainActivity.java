@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -22,7 +23,7 @@ import android.widget.Toast;
  * Built in code (no XML layouts) to keep the project small.
  */
 public class MainActivity extends Activity {
-    private TextView cameraState, serviceState, runState, live;
+    private TextView cameraState, serviceState, restricted, runState, live;
     private Button startStop;
 
     @Override
@@ -47,7 +48,9 @@ public class MainActivity extends Activity {
         col.addView(serviceState);
         col.addView(button("פתיחת הגדרות נגישות", v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        col.addView(text("בהגדרות: אפליקציות שהורדו > שליטה עם העיניים > להפעיל.", 13));
+        col.addView(text("בהגדרות: אפליקציות שהורדת > שליטה עם העיניים > להפעיל.", 13));
+        restricted = text("אם מופיע \"הגדרה מוגבלת\": לסגור את ההודעה, ואז הגדרות > אפליקציות > שליטה עם העיניים > ⋮ > \"הרשאה להגדרות מוגבלות\", ולנסות שוב.", 13);
+        col.addView(restricted);
 
         col.addView(header("2. הפעלה"));
         runState = text("", 15);
@@ -55,12 +58,12 @@ public class MainActivity extends Activity {
         startStop = button("התחלה", v -> toggle());
         col.addView(startStop);
         col.addView(button("כיול טווח הראש (10 שניות, פעם אחת)", v -> {
-            EyeControlService s = EyeControlService.get();
+            EyeControlService s = runningService();
             if (s != null) s.calibrate();
         }));
         col.addView(text("בכיול מופיעות 5 נקודות: במרכז, בצדדים, למעלה ולמטה. מכוונים את האף לכל נקודה אדומה עד שהיא נהיית ירוקה.", 13));
         col.addView(button("מרכוז (להסתכל ישר על מרכז המסך)", v -> {
-            EyeControlService s = EyeControlService.get();
+            EyeControlService s = runningService();
             if (s != null) s.recenter();
         }));
         live = text("", 13);
@@ -102,7 +105,8 @@ public class MainActivity extends Activity {
             @Override
             public void onStatus(String t, boolean running) {
                 runOnUiThread(() -> {
-                    refresh(); // the service may have connected while this screen was open
+                    refresh(); // the service may have connected or gone while this screen was open
+                    if (EyeControlService.get() == null) return;
                     runState.setText("מצב: " + t);
                     if (!running) live.setText("");
                 });
@@ -126,6 +130,13 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         refresh();
+        // After two refusals Android answers "no" without asking, and the button seemed dead.
+        if (perms.length > 0 && !hasCamera()
+                && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+            say("לאישור המצלמה: הרשאות > מצלמה > לאשר");
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null)));
+        }
     }
 
     private void refresh() {
@@ -133,9 +144,22 @@ public class MainActivity extends Activity {
         EyeControlService s = EyeControlService.get();
         cameraState.setText(cam ? "✓ מצלמה מאושרת" : "✗ צריך לאשר מצלמה");
         serviceState.setText(s != null ? "✓ שירות הנגישות פעיל" : "✗ צריך להפעיל את שירות הנגישות");
+        restricted.setVisibility(s == null && Build.VERSION.SDK_INT >= 33 ? View.VISIBLE : View.GONE);
         startStop.setEnabled(cam && s != null);
         startStop.setText(s != null && s.isRunning() ? "עצירה" : "התחלה");
         if (s == null) runState.setText("מצב: ממתין להרשאות");
+    }
+
+    /** The service while control runs, or null after saying what is missing. */
+    private EyeControlService runningService() {
+        EyeControlService s = EyeControlService.get();
+        if (s != null && s.isRunning()) return s;
+        say(s == null ? "קודם צריך להפעיל את שירות הנגישות" : "קודם צריך ללחוץ \"התחלה\"");
+        return null;
+    }
+
+    private void say(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
     private void toggle() {
@@ -231,7 +255,7 @@ public class MainActivity extends Activity {
         c.setOnCheckedChangeListener((v, on) -> {
             if (!on && isLastWayToClick(key)) {
                 v.setChecked(true); // calls this listener again, which changes nothing
-                Toast.makeText(this, "צריך להשאיר לפחות דרך אחת ללחוץ: מצמוץ ארוך או עמידה במקום", Toast.LENGTH_LONG).show();
+                say("צריך להשאיר לפחות דרך אחת ללחוץ: מצמוץ ארוך או עמידה במקום");
                 return;
             }
             Prefs.put(this, key, on);
