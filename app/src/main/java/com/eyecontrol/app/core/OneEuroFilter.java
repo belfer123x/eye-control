@@ -5,6 +5,8 @@ package com.eyecontrol.app.core;
  * lags little when it moves fast. Standard choice for pointer jitter.
  */
 public class OneEuroFilter {
+    /** After a pause (closed eyes, no face) glide on from the last value instead of jumping to one shaky input. */
+    private static final double MAX_DT = 0.15;
     private final double minCutoff, beta, dCutoff;
     private boolean started;
     private double xPrev, dxPrev, tPrev;
@@ -33,7 +35,7 @@ public class OneEuroFilter {
             dxPrev = 0;
             return x;
         }
-        double dt = Math.max(t - tPrev, 1e-4);
+        double dt = Math.max(Math.min(t - tPrev, MAX_DT), 1e-4);
         double dx = (x - xPrev) / dt;
         double aD = alpha(dCutoff, dt);
         double dxHat = aD * dx + (1 - aD) * dxPrev;
@@ -47,5 +49,14 @@ public class OneEuroFilter {
 
     public void reset() {
         started = false;
+    }
+
+    OneEuroFilter copy() {
+        OneEuroFilter c = new OneEuroFilter(minCutoff, beta, dCutoff);
+        c.started = started;
+        c.xPrev = xPrev;
+        c.dxPrev = dxPrev;
+        c.tPrev = tPrev;
+        return c;
     }
 }

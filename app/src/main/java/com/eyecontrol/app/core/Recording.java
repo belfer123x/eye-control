@@ -39,12 +39,9 @@ import java.util.function.Consumer;
  *   m time center|calibrate|pause            asked for from outside
  */
 public class Recording {
-    static final String MAGIC = "eye-control-log 1";
+    static final String MAGIC = "eye-control-log 2"; // 1 had no points for the head direction of today
     /** The landmarks that Face reads (x and y of each are kept). */
-    static final int[] POINTS = {
-        Face.R_EYE_OUT, Face.R_EYE_IN, Face.R_EYE_UP, Face.R_EYE_DOWN, Face.R_IRIS,
-        Face.L_EYE_OUT, Face.L_EYE_IN, Face.L_EYE_UP, Face.L_EYE_DOWN, Face.L_IRIS, Face.NOSE_TIP,
-    };
+    static final int[] POINTS = points();
     /** The blendshapes that Face and Controller read. */
     static final String[] BLEND = {
         "eyeBlinkRight", "eyeBlinkLeft", "jawOpen", "browInnerUp", "browOuterUpLeft", "browOuterUpRight",
@@ -67,6 +64,16 @@ public class Recording {
     private final ArrayDeque<Line> lines = new ArrayDeque<>();
     private String lastConfig = "", droppedConfig;
     private int dropped;
+
+    private static int[] points() {
+        int[] eyes = {
+            Face.R_EYE_OUT, Face.R_EYE_IN, Face.R_EYE_UP, Face.R_EYE_DOWN, Face.R_IRIS,
+            Face.L_EYE_OUT, Face.L_EYE_IN, Face.L_EYE_UP, Face.L_EYE_DOWN, Face.L_IRIS,
+        };
+        int[] all = Arrays.copyOf(eyes, eyes.length + Face.RIGID.length);
+        for (int i = 0; i < Face.RIGID.length; i++) all[eyes.length + i] = (int) Face.RIGID[i][0];
+        return all;
+    }
 
     // ------------------------------------------------------------ writing
 

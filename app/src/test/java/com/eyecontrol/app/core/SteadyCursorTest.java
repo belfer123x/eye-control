@@ -19,7 +19,7 @@ public class SteadyCursorTest {
         int n = 0;
         for (int i = 0; i < 900; i++) {
             SyntheticFace f = SyntheticFace.head(0, 0);
-            f.x[Face.NOSE_TIP] += (float) (r.nextGaussian() * 0.4); // about 15 px on the screen
+            f.x[1] += (float) (r.nextGaussian() * 0.4); // about 15 px on the screen
             double x = c.update(i / CoreTest.FPS, f.x, f.y, CoreTest.eyes(0.05f), CoreTest.W, CoreTest.H).x;
             if (i < 150) continue;
             sum += x;

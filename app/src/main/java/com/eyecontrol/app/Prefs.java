@@ -18,7 +18,7 @@ public final class Prefs {
         SharedPreferences p = sp(c);
         float d = c.getResources().getDisplayMetrics().density;
         cfg.sensitivity = p.getFloat("sensitivity", 1.0f);
-        cfg.smoothing = p.getFloat("smoothing", 0.5f);
+        cfg.smoothing = p.getFloat("smoothing", 0.75f);
         cfg.blinkSeconds = p.getFloat("blink_seconds", 0.40f);
         cfg.useEyes = p.getBoolean("use_eyes", false);
         cfg.blinkClicks = p.getBoolean("blink_clicks", true);
@@ -29,7 +29,7 @@ public final class Prefs {
         cfg.snapStrength = p.getFloat("snap_strength", 0.6f);
         cfg.sounds = p.getBoolean("sounds", true);
         cfg.snapRadiusPx = 48 * d;
-        cfg.deadZonePx = 6 * d;
+        cfg.deadZonePx = 9 * d;
         cfg.dwellRadiusPx = 24 * d;
         if (p.contains("gain_left")) {
             cfg.gains = new Calibrator.Gains(p.getFloat("gain_left", 5.5f), p.getFloat("gain_right", 5.5f),

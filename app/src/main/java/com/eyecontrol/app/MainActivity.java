@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
 
         col.addView(header("3. הגדרות"));
         col.addView(slider("רגישות: כמה הסמן זז על כל תזוזת ראש", "sensitivity", 1.0f, 0.4f, 2.4f));
-        col.addView(slider("החלקה: יותר = סמן יציב יותר אבל איטי יותר", "smoothing", 0.5f, 0f, 1f));
+        col.addView(slider("החלקה: יותר = סמן יציב יותר אבל איטי יותר", "smoothing", 0.75f, 0f, 1f));
         col.addView(slider("אורך מצמוץ ללחיצה (שניות)", "blink_seconds", 0.40f, 0.25f, 1.0f));
         col.addView(check("משיכה לכפתורים קרובים (מגנט)", "snap", true));
         col.addView(slider("חוזק המגנט", "snap_strength", 0.6f, 0.1f, 1f));

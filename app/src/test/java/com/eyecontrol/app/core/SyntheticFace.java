@@ -19,7 +19,9 @@ final class SyntheticFace {
         // in the mirrored image the user's right eye is on the image right
         setEye(p, Face.R_EYE_OUT, Face.R_EYE_IN, Face.R_EYE_UP, Face.R_EYE_DOWN, Face.R_IRIS, 0.32, eyeW, irisX, irisY, eyeOpen);
         setEye(p, Face.L_EYE_OUT, Face.L_EYE_IN, Face.L_EYE_UP, Face.L_EYE_DOWN, Face.L_IRIS, -0.32, eyeW, irisX, irisY, eyeOpen);
-        p[Face.NOSE_TIP] = new double[] {0, 0.15, -0.45}; // toward the camera
+        for (float[] r : Face.RIGID) { // cm on MediaPipe's face model -> these units; its eye corners are at 4.45, 2.66, 3.17
+            p[(int) r[0]] = new double[] {r[1] * 0.1035, -0.2 - (r[2] - 2.66) * 0.1035, -(r[3] - 3.17) * 0.1035};
+        }
         double a = Math.toRadians(yawDeg), b = Math.toRadians(pitchDeg);
         for (int i = 0; i < p.length; i++) {
             double px = p[i][0], py = p[i][1], pz = p[i][2];

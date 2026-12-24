@@ -169,7 +169,7 @@ public class RecordingTest {
         assertTrue("kept " + s.rec.seconds(), s.rec.seconds() > 20 * 60 - 2);
         String text = s.rec.text();
         assertTrue(text.contains("\ndropped 0\n"));
-        assertTrue("characters in memory: " + text.length(), text.length() < 16_000_000);
+        assertTrue("characters in memory: " + text.length(), text.length() < 20_000_000);
     }
 
     @Test

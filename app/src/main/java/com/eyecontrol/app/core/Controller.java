@@ -1,6 +1,8 @@
 package com.eyecontrol.app.core;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -21,7 +23,7 @@ public class Controller {
         /** Multiplies how far the cursor moves per degree of head turn. */
         public float sensitivity = 1.0f;
         /** 0 = raw and fast .. 1 = very smooth and slower. */
-        public float smoothing = 0.5f;
+        public float smoothing = 0.75f;
         /** How long both eyes must stay closed for a tap, seconds. */
         public double blinkSeconds = 0.40;
         /** Let iris movement add to the head pointing (experimental, noisy with a phone camera). */
@@ -34,7 +36,8 @@ public class Controller {
         public float dwellRadiusPx = 60f;
         /** Open mouth = scroll down, raise eyebrows = scroll up. */
         public boolean faceScroll = true;
-        public float deadZonePx = 16f;
+        /** About how far a resting cursor may be off before it moves; see deadZone(). */
+        public float deadZonePx = 24f;
         /** Magnet toward nearby buttons. */
         public boolean snap = true;
         public float snapStrength = 0.6f;
@@ -52,7 +55,7 @@ public class Controller {
         /**
          * One Euro speed term: how much the smoothing lets go during a fast move.
          * Must shrink with the slider too, or camera noise in the dark counts as
-         * speed and the slider does almost nothing. (0.0014 at the default.)
+         * speed and the slider does almost nothing. (0.0008 at the default.)
          */
         public double beta() {
             return 0.004 * Math.pow(0.125, Math.max(0, Math.min(1, smoothing)));
@@ -98,6 +101,13 @@ public class Controller {
     static final int CENTER_FRAMES = 10;
     /** Time to turn the head from the button that was pressed to the middle, seconds. */
     static final double CENTER_SETTLE = 0.6;
+    /** A resting cursor ignores head movements smaller than this (units of Face.head; about 0.4 degrees). */
+    static final float STILL = 0.0031f;
+    /**
+     * Lids on their way down shift the face points before the eyes look closed. So a closure
+     * goes back to where the cursor was this long before, seconds.
+     */
+    static final double BEFORE_LIDS = 0.25;
     /** No face for longer than this = whatever was going on (blink, dwell, ...) is void, seconds. */
     static final double MAX_GAP = 0.5;
 
@@ -122,6 +132,17 @@ public class Controller {
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
     private float[] lastBlinkScores = {0, 0};
+    private final float[] openR = new float[CENTER_FRAMES], openL = new float[CENTER_FRAMES]; // while centering
+
+    /** The cursor at one frame, with the filters behind it. */
+    private static final class Moment {
+        double t;
+        OneEuroFilter fx, fy;
+        Stabilizer stabilizer;
+        float curX, curY, outX, outY;
+    }
+
+    private final ArrayDeque<Moment> trail = new ArrayDeque<>(); // the last BEFORE_LIDS seconds of moving
 
     public Controller(Config config) {
         this.config = config;
@@ -135,6 +156,7 @@ public class Controller {
         stabilizer = new Stabilizer(config.deadZonePx);
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
         dwell.disarm();
+        trail.clear();
     }
 
     /** Look straight at the middle of the screen; the next frames become the new center. */
@@ -142,6 +164,7 @@ public class Controller {
         centerLeft = CENTER_FRAMES;
         centerSince = Double.NaN;
         sum = new float[4];
+        trail.clear();
     }
 
     /** Start the 5-dot calibration (needs a face). */
@@ -200,7 +223,7 @@ public class Controller {
         if (appliedSmoothing != config.smoothing) resetFilters();
         blink.minBlink = config.blinkSeconds;
         blink.winks = config.winkLongPress;
-        stabilizer.deadZonePx = config.deadZonePx;
+        setDeadZone(screenW, screenH);
         snapper.strength = config.snap ? config.snapStrength : 0f;
         snapper.radiusPx = config.snapRadiusPx;
 
@@ -209,6 +232,7 @@ public class Controller {
         float[] bs = Face.blinkScores(x, y, blend);
         lastBlinkScores = bs;
         List<BlinkDetector.Event> blinkEvents = blink.update(t, bs[0], bs[1]); // always: it also learns the eyes
+        if (blink.closure()) beforeTheLids();
 
         // Long close = pause / resume, also while centering.
         if (!calibrator.isRunning() && blinkEvents.contains(BlinkDetector.Event.TOGGLE_PAUSE)) {
@@ -231,7 +255,12 @@ public class Controller {
             sum[1] += head[1];
             sum[2] += gaze[0];
             sum[3] += gaze[1];
+            openR[centerLeft - 1] = bs[0];
+            openL[centerLeft - 1] = bs[1];
             if (--centerLeft == 0) {
+                Arrays.sort(openR); // a blink in between must not count: take one of the most open frames
+                Arrays.sort(openL);
+                blink.openEyes(openR[CENTER_FRAMES / 4], openL[CENTER_FRAMES / 4]);
                 yaw0 = sum[0] / CENTER_FRAMES;
                 pitch0 = sum[1] / CENTER_FRAMES;
                 gx0 = sum[2] / CENTER_FRAMES;
@@ -302,14 +331,16 @@ public class Controller {
             }
             float tx = screenW / 2f + fxr * config.sensitivity * REACH * screenW;
             float ty = screenH / 2f + fyr * config.sensitivity * REACH * screenH;
-            tx = clamp(tx, 0, screenW - 1); // pointing past the edge = at the edge
-            ty = clamp(ty, 0, screenH - 1);
+            // Pointing past the edge = at the edge. The dead zone more, or a cursor resting near the edge couldn't get there.
+            tx = clamp(tx, -stabilizer.deadX, screenW - 1 + stabilizer.deadX);
+            ty = clamp(ty, -stabilizer.deadY, screenH - 1 + stabilizer.deadY);
             float[] s = stabilizer.update(t, (float) fx.filter(t, tx), (float) fy.filter(t, ty));
             curX = edgeSnap(s[0], screenW - 1);
             curY = edgeSnap(s[1], screenH - 1);
             float[] m = snapper.apply(curX, curY, screenW, screenH);
             outX = clamp(m[0], 0, screenW - 1);
             outY = clamp(m[1], 0, screenH - 1);
+            remember(t);
             if (config.dwellClicks && dwell.update(t, curX, curY)) {
                 o.actions.add(new Action(ActionType.TAP, outX, outY));
             }
@@ -336,6 +367,45 @@ public class Controller {
         return finish(o);
     }
 
+    private void remember(double t) {
+        Moment m = new Moment();
+        m.t = t;
+        m.fx = fx.copy();
+        m.fy = fy.copy();
+        m.stabilizer = stabilizer.copy();
+        m.curX = curX;
+        m.curY = curY;
+        m.outX = outX;
+        m.outY = outY;
+        trail.add(m);
+        while (t - trail.peek().t > BEFORE_LIDS) trail.poll();
+    }
+
+    /** The eyes are shut: the last moves were the lids', not the head's. Take them back. */
+    private void beforeTheLids() {
+        Moment m = trail.poll();
+        if (m == null) return; // already done in this closure
+        fx = m.fx;
+        fy = m.fy;
+        stabilizer = m.stabilizer;
+        curX = m.curX;
+        curY = m.curY;
+        outX = m.outX;
+        outY = m.outY;
+        trail.clear();
+    }
+
+    private void setDeadZone(int screenW, int screenH) {
+        Calibrator.Gains g = config.gains;
+        stabilizer.deadX = deadZone(g == null ? HEAD_GAIN_X : (g.left + g.right) / 2f, screenW);
+        stabilizer.deadY = deadZone(g == null ? HEAD_GAIN_Y : (g.up + g.down) / 2f, screenH);
+    }
+
+    /** The same small shake of the head goes further along the long side of the screen, and with a higher gain. */
+    private float deadZone(float gain, int side) {
+        return clamp(STILL * gain * config.sensitivity * REACH * side, config.deadZonePx / 2f, config.deadZonePx * 3f);
+    }
+
     /** The face is back after a while: nobody saw what it did, so nothing half-done may finish. */
     private void afterGap(double t) {
         blink.reset();
@@ -355,7 +425,7 @@ public class Controller {
 
     /** Close to a screen edge = on it, so edges and corners are easy to hit. */
     private float edgeSnap(float v, float max) {
-        float m = config.deadZonePx * 1.5f;
+        float m = config.deadZonePx;
         if (v < m) return 0;
         if (v > max - m) return max;
         return clamp(v, 0, max);

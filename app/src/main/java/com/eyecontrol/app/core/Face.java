@@ -19,28 +19,61 @@ public final class Face {
     // MediaPipe Face Mesh indices. "R"/"L" = the person's own right/left.
     public static final int R_EYE_OUT = 263, R_EYE_IN = 362, R_EYE_UP = 386, R_EYE_DOWN = 374, R_IRIS = 473;
     public static final int L_EYE_OUT = 33, L_EYE_IN = 133, L_EYE_UP = 159, L_EYE_DOWN = 145, L_IRIS = 468;
-    public static final int NOSE_TIP = 1;
     public static final int NUM_LANDMARKS = 478;
 
     /**
-     * Head pointing direction: where the nose tip sits relative to the line
-     * between the outer eye corners, in units of that distance.
-     * {yaw, pitch}. yaw grows when the head turns to the user's right, pitch
-     * when the head tilts down. Uses no mouth or chin points, so opening the
-     * mouth doesn't move the cursor.
+     * Where the head direction is read: the nose and the sides of the face. No eye corners (they
+     * move with the lids: closing the eyes threw the cursor up by a third of the screen), and
+     * no mouth, chin or forehead. {landmark, x, y, z} on MediaPipe's own model of a face, in cm:
+     * x to the image's right, y up, z toward the camera. Both sides must match (x and -x).
+     */
+    static final float[][] RIGID = {
+        {1, 0f, -1.13f, 7.48f}, {4, 0f, -0.46f, 7.59f}, {5, 0f, 0.37f, 7.24f}, {195, 0f, 1.06f, 6.77f},
+        {127, -7.74f, 2.36f, -2.01f}, {356, 7.74f, 2.36f, -2.01f},
+        {234, -7.66f, 0.67f, -2.44f}, {454, 7.66f, 0.67f, -2.44f},
+        {93, -7.54f, -1.05f, -2.43f}, {323, 7.54f, -1.05f, -2.43f},
+    };
+    /** Weights of these points: together they give the image of 1 cm sideways, and of 1 cm forward, on the face. */
+    private static final float[] SIDEWAYS = new float[RIGID.length], FORWARD = new float[RIGID.length];
+    /** Same size as the values of version 0.3 and before, so a saved calibration still fits. */
+    private static final float SCALE_X = 0.47f, SCALE_Y = 0.53f;
+
+    static { // least squares; the sides match, so x can be solved apart from y and z
+        float my = 0, mz = 0, xx = 0, yy = 0, yz = 0, ff = 0;
+        for (float[] r : RIGID) {
+            my += r[2] / RIGID.length;
+            mz += r[3] / RIGID.length;
+            xx += r[1] * r[1];
+        }
+        for (float[] r : RIGID) {
+            yy += (r[2] - my) * (r[2] - my);
+            yz += (r[2] - my) * (r[3] - mz);
+        }
+        for (int i = 0; i < RIGID.length; i++) {
+            SIDEWAYS[i] = RIGID[i][1] / xx;
+            FORWARD[i] = RIGID[i][3] - mz - yz / yy * (RIGID[i][2] - my);
+            ff += FORWARD[i] * FORWARD[i];
+        }
+        for (int i = 0; i < RIGID.length; i++) FORWARD[i] /= ff;
+    }
+
+    /**
+     * Head pointing direction: where the face's "forward" goes in the image, compared with its
+     * width, so it doesn't depend on the distance or on a head tilted to the shoulder.
+     * {yaw, pitch}. yaw grows when the head turns to the user's right, pitch when it tilts down.
      */
     public static float[] head(float[] x, float[] y) {
-        float ax = x[R_EYE_OUT], ay = y[R_EYE_OUT], bx = x[L_EYE_OUT], by = y[L_EYE_OUT];
-        float dx = bx - ax, dy = by - ay;
-        float d = (float) Math.hypot(dx, dy);
+        float sx = 0, sy = 0, fx = 0, fy = 0;
+        for (int i = 0; i < RIGID.length; i++) {
+            int p = (int) RIGID[i][0];
+            sx += SIDEWAYS[i] * x[p];
+            sy += SIDEWAYS[i] * y[p];
+            fx += FORWARD[i] * x[p];
+            fy += FORWARD[i] * y[p];
+        }
+        float d = sx * sx + sy * sy;
         if (d < 1e-6f) return new float[] {0f, 0f};
-        // unit vector along the eyes (handles a tilted head) and its perpendicular
-        float ux = dx / d, uy = dy / d;
-        // make ux point toward image right whatever the eye order
-        if (ux < 0) { ux = -ux; uy = -uy; }
-        float px = -uy, py = ux; // points down the image
-        float nx = x[NOSE_TIP] - (ax + bx) / 2f, ny = y[NOSE_TIP] - (ay + by) / 2f;
-        return new float[] {(nx * ux + ny * uy) / d, (nx * px + ny * py) / d};
+        return new float[] {SCALE_X * (fx * sx + fy * sy) / d, SCALE_Y * (fy * sx - fx * sy) / d};
     }
 
     /** Iris position inside the eyes, averaged over both eyes, in eye widths. {gx, gy}. */
