@@ -714,6 +714,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 swipe(ScrollPlan.scroll(false, screen[0], screen[1], a.x, a.y, keyboardTop()));
                 break;
             case PAUSED:
+                if (menuView != null && (menu.isOpen() || menu.isArmed())) { // no dimmed screen for the whole pause
+                    menu.reset();
+                    placeMenu(screen);
+                    updateMagnet();
+                }
                 status(PAUSED);
                 break;
             case CALIBRATED:
@@ -754,6 +759,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** The y where the on-screen keyboard starts. */
     private int keyboardTop() {
+        if (keyboard != null && keyboard.isShown()) return keyboard.top();
         try {
             for (AccessibilityWindowInfo w : getWindows()) {
                 if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;

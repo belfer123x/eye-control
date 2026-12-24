@@ -57,6 +57,12 @@ public class KeyboardOverlay {
         return view != null;
     }
 
+    /** The y where the open keyboard starts, in screen pixels. */
+    public int top() {
+        fitScreen();
+        return (int) Math.floor(layout.top);
+    }
+
     /** The new window is above the older ones: the cursor has to be added again after this. */
     public void show() {
         if (view != null) return;
