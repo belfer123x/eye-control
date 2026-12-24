@@ -9,8 +9,8 @@ import java.util.Map;
  * and actions out. The accessibility service only draws the cursor and
  * performs the actions this returns.
  *
- * Pointing: the head (nose direction) moves the cursor. The first frames after
- * start (or after requestCenter) are the "neutral" pose = screen center.
+ * Pointing: the head (nose direction) moves the cursor. About a second after
+ * start (or after requestCenter) the pose becomes "neutral" = screen center.
  * A 5-dot calibration (startCalibration) learns how far this user turns their
  * head each way. Optionally the eyes (iris position) add to it, and a magnet
  * (Snapper) pulls the cursor onto nearby buttons.
@@ -83,6 +83,10 @@ public class Controller {
     /** Map slightly past the screen so edges and corners are reached before the head's limit. */
     static final float REACH = 1.15f;
     static final int CENTER_FRAMES = 10;
+    /** Time to turn the head from the button that was pressed to the middle, seconds. */
+    static final double CENTER_SETTLE = 0.6;
+    /** No face for longer than this = whatever was going on (blink, dwell, ...) is void, seconds. */
+    static final double MAX_GAP = 0.5;
 
     public final Config config;
     public final BlinkDetector blink = new BlinkDetector();
@@ -97,7 +101,10 @@ public class Controller {
 
     private boolean paused;
     private int centerLeft = CENTER_FRAMES;
+    private double centerSince = Double.NaN; // first frame after the request
     private float[] sum = new float[4];
+    private double lastT = Double.NaN;
+    private int lastW, lastH;
     private float yaw0, pitch0, gx0, gy0;
     private float curX = -1, curY = -1;   // smoothed, before the magnet
     private float outX = -1, outY = -1;   // what is shown and where taps go
@@ -114,11 +121,13 @@ public class Controller {
         fy = new OneEuroFilter(config.minCutoff(), 0.01);
         stabilizer = new Stabilizer(config.deadZonePx);
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
+        dwell.disarm();
     }
 
     /** Look straight at the middle of the screen; the next frames become the new center. */
     public void requestCenter() {
         centerLeft = CENTER_FRAMES;
+        centerSince = Double.NaN;
         sum = new float[4];
     }
 
@@ -162,10 +171,19 @@ public class Controller {
     public Output update(double t, float[] x, float[] y, Map<String, Float> blend, int screenW, int screenH) {
         Output o = new Output();
         o.hasFace = true;
-        if (curX < 0) {
+        boolean resized = lastW != 0 && (screenW != lastW || screenH != lastH);
+        if (curX < 0 || resized) {
             curX = outX = screenW / 2f;
             curY = outY = screenH / 2f;
         }
+        if (resized) { // rotated: the camera is now at another side of the screen
+            requestCenter();
+            if (calibrator.isRunning()) calibrator.begin(t);
+        }
+        lastW = screenW;
+        lastH = screenH;
+        if (t - lastT > MAX_GAP) afterGap(t);
+        lastT = t;
         if (appliedSmoothing != config.smoothing) resetFilters();
         blink.minBlink = config.blinkSeconds;
         blink.winks = config.winkLongPress;
@@ -177,9 +195,20 @@ public class Controller {
         float[] gaze = Face.gaze(x, y);
         float[] bs = Face.blinkScores(x, y, blend);
         lastBlinkScores = bs;
+        List<BlinkDetector.Event> blinkEvents = blink.update(t, bs[0], bs[1]); // always: it also learns the eyes
 
-        // 1. Centering: average a few frames of the neutral pose.
+        // Long close = pause / resume, also while centering.
+        if (!calibrator.isRunning() && blinkEvents.contains(BlinkDetector.Event.TOGGLE_PAUSE)) {
+            paused = !paused;
+            o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
+        }
+
+        // 1. Centering: wait for the head to get there, then average a few frames.
         if (centerLeft > 0) {
+            if (calibrator.isRunning()) calibrator.begin(t); // its dots come after this
+            o.centering = true;
+            if (Double.isNaN(centerSince)) centerSince = t;
+            if (t - centerSince < CENTER_SETTLE) return finish(o);
             sum[0] += head[0];
             sum[1] += head[1];
             sum[2] += gaze[0];
@@ -200,8 +229,7 @@ public class Controller {
 
         // 2. Calibration: show dots, record head angles, no clicks.
         if (calibrator.isRunning()) {
-            blink.update(t, bs[0], bs[1]); // keep learning the eyes
-            calibrator.update(t, head[0], head[1], !blink.frozen(t));
+            calibrator.update(t, head[0], head[1], gaze[0], gaze[1], !blink.frozen(t));
             if (calibrator.isRunning()) {
                 int i = calibrator.target();
                 o.calibIndex = i;
@@ -212,24 +240,31 @@ public class Controller {
                 Calibrator.Gains g = calibrator.result();
                 if (g != null) {
                     config.gains = g;
+                    // The head is still at the last dot now, so don't center here:
+                    // the center dot already told us what "straight ahead" is.
+                    float[] c = calibrator.center();
+                    yaw0 = c[0];
+                    pitch0 = c[1];
+                    gx0 = c[2];
+                    gy0 = c[3];
+                    resetFilters();
                     o.actions.add(new Action(ActionType.CALIBRATED, curX, curY));
                 } else {
                     o.actions.add(new Action(ActionType.CALIBRATION_FAILED, curX, curY));
                 }
-                requestCenter(); // dots done: look at the middle again
             }
             return finish(o);
         }
 
-        // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
-        for (BlinkDetector.Event e : blink.update(t, bs[0], bs[1])) {
-            if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
-                paused = !paused;
-                o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
-            } else if (!paused && config.blinkClicks) {
+        // 3. Blinks -> click / long press. Taps go where the cursor is shown.
+        for (BlinkDetector.Event e : blinkEvents) {
+            if (e != BlinkDetector.Event.TOGGLE_PAUSE && !paused && config.blinkClicks) {
                 o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
+                dwell.disarm(); // this spot was just clicked
             }
         }
+
+        if (paused || !config.dwellClicks) dwell.disarm();
 
         // 4. Move the cursor (not while paused or while the eyes are closing).
         if (!paused && !blink.frozen(t)) {
@@ -266,12 +301,25 @@ public class Controller {
             if (brows.update(t, browUp)) {
                 o.actions.add(new Action(ActionType.SCROLL_UP, outX, outY));
             }
+        } else {
+            mouth.reset();
+            brows.reset();
         }
 
         float blinkP = blink.clickProgress(t);
         float dwellP = config.dwellClicks && !paused ? dwell.progress(t) : 0f;
         o.progress = Math.max(blinkP, dwellP);
         return finish(o);
+    }
+
+    /** The face is back after a while: nobody saw what it did, so nothing half-done may finish. */
+    private void afterGap(double t) {
+        blink.reset();
+        dwell.reset();
+        mouth.reset();
+        brows.reset();
+        calibrator.restartDot(t);
+        if (centerLeft > 0) requestCenter();
     }
 
     private Output finish(Output o) {

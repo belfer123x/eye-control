@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * The app's one screen: permissions, start/stop, settings and help.
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
+        scroll.setFitsSystemWindows(true); // Android 15 draws under the system bars
         setContentView(scroll);
     }
 
@@ -100,8 +102,8 @@ public class MainActivity extends Activity {
             @Override
             public void onStatus(String t, boolean running) {
                 runOnUiThread(() -> {
+                    refresh(); // the service may have connected while this screen was open
                     runState.setText("מצב: " + t);
-                    startStop.setText(running ? "עצירה" : "התחלה");
                     if (!running) live.setText("");
                 });
             }
@@ -215,11 +217,23 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    /** With both blink and dwell clicks off, only a hand could switch one of them on again. */
+    private boolean isLastWayToClick(String key) {
+        if (key.equals("blink_clicks")) return !Prefs.sp(this).getBoolean("dwell", false);
+        if (key.equals("dwell")) return !Prefs.sp(this).getBoolean("blink_clicks", true);
+        return false;
+    }
+
     private CheckBox check(String s, String key, boolean def) {
         CheckBox c = new CheckBox(this);
         c.setText(s);
         c.setChecked(Prefs.sp(this).getBoolean(key, def));
         c.setOnCheckedChangeListener((v, on) -> {
+            if (!on && isLastWayToClick(key)) {
+                v.setChecked(true); // calls this listener again, which changes nothing
+                Toast.makeText(this, "צריך להשאיר לפחות דרך אחת ללחוץ: מצמוץ ארוך או עמידה במקום", Toast.LENGTH_LONG).show();
+                return;
+            }
             Prefs.put(this, key, on);
             reload();
         });

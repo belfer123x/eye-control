@@ -17,6 +17,10 @@ import java.util.List;
  * normal blinks, which close the eye fully), and the thresholds sit between them.
  *
  * While an eye is closing, frozen() is true so the cursor doesn't jump.
+ *
+ * Lids don't always open all the way again (people blink as they look down), and
+ * some people have an eye that stays shut. So a closure also ends when the eyes
+ * have not been shut for a moment, and only shut eyes freeze the cursor for long.
  */
 public class BlinkDetector {
     public enum Event { CLICK, WINK, TOGGLE_PAUSE }
@@ -43,11 +47,19 @@ public class BlinkDetector {
 
     public double minBlink = 0.40, winkMin = 0.30, freezeAfter = 0.20, refractory = 0.30;
     public boolean winks = false;
+    /** One eye may start or finish a blink this much before the other, seconds. */
+    static final double UNEVEN = 0.20;
+    /** Opening the eyes normally takes about this long, seconds. */
+    static final double OPENING = 0.10;
+    /** Half-open lids (or one shut eye) freeze the cursor at most this long, seconds. */
+    static final double MAX_HALF_FREEZE = 1.5;
     final Eye right = new Eye(), left = new Eye();
 
     private Kind kind = Kind.NONE;
-    private double since, lastEnd = -1e9, lastEvent = -1e9;
-    private boolean pauseFired, moving;
+    private double since, lastShut = -1e9, lastEnd = -1e9, lastEvent = -1e9;
+    private double movingSince = -1e9, lastBothShut = -1e9;
+    private boolean pauseFired, moving, bothShut;
+    private boolean ignoreOneEye; // an eye is still shut from a closure that is already over
 
     /** Long close that pauses: always clearly longer than a click blink. */
     public double pauseHold() {
@@ -60,28 +72,41 @@ public class BlinkDetector {
         boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
         right.learn(r, rOpen && lOpen, kind != Kind.NONE);
         left.learn(l, rOpen && lOpen, kind != Kind.NONE);
-        moving = !(rOpen && lOpen);
+        boolean opened = rOpen && lOpen;
+        if (!opened && !moving) movingSince = t;
+        moving = !opened;
+        bothShut = rClosed && lClosed;
+        if (!rClosed && !lClosed) ignoreOneEye = false;
 
-        if (rClosed && lClosed) {
+        if (bothShut) {
             if (kind != Kind.BOTH) {
-                // a blink often starts with one eye a frame early: keep that start time
-                if (kind == Kind.NONE) since = t;
+                // a blink often starts with one eye a bit early: keep that start time
+                if (kind == Kind.NONE || t - since > UNEVEN) since = t;
                 kind = Kind.BOTH;
                 pauseFired = false;
             }
+            lastShut = lastBothShut = t;
         } else if (kind == Kind.NONE) {
-            if (rClosed && lOpen) { kind = Kind.RIGHT; since = t; }
-            else if (lClosed && rOpen) { kind = Kind.LEFT; since = t; }
+            if (!ignoreOneEye && ((rClosed && lOpen) || (lClosed && rOpen))) {
+                kind = rClosed ? Kind.RIGHT : Kind.LEFT;
+                since = lastShut = t;
+            }
+        } else if ((kind == Kind.RIGHT && rClosed) || (kind == Kind.LEFT && lClosed)) {
+            lastShut = t;
         }
 
-        if (kind == Kind.BOTH && !pauseFired && t - since >= pauseHold()) {
+        if (kind == Kind.BOTH && bothShut && !pauseFired && t - since >= pauseHold()) {
             pauseFired = true;
             events.add(Event.TOGGLE_PAUSE);
             lastEvent = t;
         }
 
-        if (kind != Kind.NONE && rOpen && lOpen) {
-            double dur = t - since;
+        // Over when both eyes are open, or when they stopped being shut without opening fully.
+        boolean halfOpen = t - lastShut > UNEVEN;
+        boolean notAWink = kind != Kind.BOTH && t - since > pauseHold();
+        if (kind != Kind.NONE && (opened || halfOpen || notAWink)) {
+            // time actually shut: slowly opening lids must not turn a quick blink into a click
+            double dur = (opened ? Math.min(t, lastShut + OPENING) : lastShut) - since;
             boolean ok = t - lastEvent >= refractory;
             if (kind == Kind.BOTH && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
                 events.add(Event.CLICK);
@@ -92,13 +117,21 @@ public class BlinkDetector {
             }
             kind = Kind.NONE;
             lastEnd = t;
+            ignoreOneEye = rClosed || lClosed;
         }
         return events;
     }
 
+    /** The face was gone for a while: forget a closure in progress, keep the learned levels. */
+    public void reset() {
+        kind = Kind.NONE;
+        pauseFired = moving = bothShut = ignoreOneEye = false;
+    }
+
     /** True while an eye is closing/closed and briefly after: don't move the cursor then. */
     public boolean frozen(double t) {
-        return moving || (t - lastEnd) < freezeAfter;
+        if (bothShut || (t - lastEnd) < freezeAfter) return true;
+        return moving && (t - movingSince < MAX_HALF_FREEZE || t - lastBothShut < 2 * UNEVEN);
     }
 
     /** 0..1 how far a held blink is toward a click (for drawing a ring). */
