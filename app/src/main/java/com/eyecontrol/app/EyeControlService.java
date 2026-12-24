@@ -123,7 +123,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private PanelHost panels; // menu or keyboard
     private PanelHost tab;    // the small button that opens the menu
     private ActionMenu menu;
-    private long longPressUntil; // chosen in the menu: the next click is a long press
+    private boolean longPressNext; // chosen in the menu: the next click is a long press
 
     private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
@@ -166,6 +166,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     public boolean isRunning() {
         return running;
+    }
+
+    /** For practice: the cursor {x, y} in screen pixels, or null while nobody moves it (paused, no face). */
+    public float[] cursorAt() {
+        if (!running || cursor == null || controller.isPaused()
+                || SystemClock.uptimeMillis() - lastFaceMs > 500) return null;
+        return new float[] {cursorParams.x + cursorSize / 2f, cursorParams.y + cursorSize / 2f};
     }
 
     // ------------------------------------------------------------ service lifecycle
@@ -240,7 +247,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         Prefs.load(this, config);
         controller = new Controller(config);
-        longPressUntil = 0;
+        longPressNext = false;
         int[] s = screenSize();
         tab.open(tabContent, overlayParams(0), s[0], s[1]); // before the cursor, so it is under it
         showCursor();
@@ -288,6 +295,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!running || asleep) return;
         asleep = true;
         main.removeCallbacks(everySecond);
+        longPressNext = false;
+        if (panels.content() == menu) panels.close();
         dropFace();
         cursor.set(CursorView.State.NO_FACE, 0f);
         hideTarget();
@@ -613,7 +622,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case PAUSED:
-                longPressUntil = 0;
+                longPressNext = false;
                 if (panels.content() == menu) panels.close();
                 status(runningText());
                 break;
@@ -627,8 +636,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** Every click goes through here, so one blink does one thing: panel, then click mode, then tap. */
     private void click(float x, float y) {
         if (panels.click(x, y) || tab.click(x, y)) return;
-        boolean longPress = SystemClock.uptimeMillis() < longPressUntil;
-        longPressUntil = 0;
+        boolean longPress = longPressNext;
+        longPressNext = false;
         gesture(x, y, x, y, longPress ? 800 : 60);
     }
 
@@ -641,7 +650,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         @Override
         public void onKey(Panel.Key key) {
             int[] s = screenSize();
-            longPressUntil = 0; // opening the menu again also drops a long press that wasn't used
+            longPressNext = false; // opening the menu again also drops a long press that wasn't used
             panels.open(menu, overlayParams(0), s[0], s[1]);
         }
     };
@@ -659,7 +668,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
         @Override
         public void armLongPress() {
-            longPressUntil = SystemClock.uptimeMillis() + 15000;
+            longPressNext = true; // no time limit: it would turn a blink the person is still aiming into a tap
             say("הלחיצה הבאה תהיה ארוכה: לכוון את הסמן ולעצום את שתי העיניים");
         }
 
