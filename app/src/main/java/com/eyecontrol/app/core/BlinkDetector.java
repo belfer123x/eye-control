@@ -17,6 +17,9 @@ import java.util.List;
  * normal blinks, which close the eye fully), and the thresholds sit between them.
  *
  * While an eye is closing, frozen() is true so the cursor doesn't jump.
+ *
+ * One eye that stays closed (drooping lid, patch, facial palsy) while the other
+ * is open: after soloAfter s the other eye alone decides, until both work again.
  */
 public class BlinkDetector {
     public enum Event { CLICK, WINK, TOGGLE_PAUSE }
@@ -30,6 +33,15 @@ public class BlinkDetector {
         float closeThr() { return open + 0.55f * (closed - open); }
 
         float openThr() { return open + 0.30f * (closed - open); }
+
+        /** Clearly closed, not just heavy lids: needed for a pause. */
+        float shutThr() { return open + 0.70f * (closed - open); }
+
+        /** Half closed for long = that is how this eye rests: ~1.5 s to follow. */
+        void learnResting(float v) {
+            if (v < shutThr()) open += 0.02f * (v - open);
+            closed = Math.min(1.0f, Math.max(closed, open + 0.25f));
+        }
 
         void learn(float v, boolean bothLookOpen, boolean inClosure) {
             if (bothLookOpen && v < openThr()) open += 0.02f * (v - open);   // ~1.5 s to follow
@@ -51,7 +63,17 @@ public class BlinkDetector {
     private double since, lastEnd = -1e9, lastEvent = -1e9;
     private double lastT = Double.NaN;
     private boolean pauseFired, moving;
-    private boolean waitOpen; // ignore closed eyes until they were seen open (we missed when they closed)
+    /** One eye closed this long while the other is open = only the other one counts. */
+    public double soloAfter = 3.0;
+    /** One eye may be this much earlier or later than the other in the same blink. */
+    static final double UNEVEN = 0.15;
+    /** Eyes no longer closed for this long, even if not fully open = the closure is over. */
+    static final double HALF_OPEN = 0.30;
+    private Kind solo = Kind.NONE;                // the eye that decides alone
+    private double rBadFrom = Double.NaN, lBadFrom = Double.NaN; // closed since, while the other one was seen open
+    private double bothOpenFrom = Double.NaN;
+    private double lastBoth = -1e9, halfFrom = Double.NaN, shutFrom = Double.NaN;
+    private boolean waitOpen = true; // ignore closed eyes until they were seen open (we missed when they closed)
 
     /** Long close that pauses: always clearly longer than a click blink. */
     public double pauseHold() {
@@ -72,8 +94,17 @@ public class BlinkDetector {
         lastT = t;
         boolean rClosed = r > right.closeThr(), lClosed = l > left.closeThr();
         boolean rOpen = r < right.openThr(), lOpen = l < left.openThr();
+        updateSolo(t, rOpen, lOpen);
+        if (solo == Kind.RIGHT) { lClosed = rClosed; lOpen = rOpen; }
+        if (solo == Kind.LEFT) { rClosed = lClosed; rOpen = lOpen; }
         right.learn(r, rOpen && lOpen, kind != Kind.NONE);
         left.learn(l, rOpen && lOpen, kind != Kind.NONE);
+        if (rOpen || lOpen) shutFrom = Double.NaN; // both eyes half closed or more
+        else if (Double.isNaN(shutFrom)) shutFrom = t;
+        if (t - shutFrom >= pauseHold()) { // false while NaN
+            right.learnResting(r);
+            left.learnResting(l);
+        }
         if (waitOpen && !rClosed && !lClosed) {
             waitOpen = false;
             if (moving) lastEnd = t;
@@ -85,23 +116,29 @@ public class BlinkDetector {
         } else if (rClosed && lClosed) {
             if (kind != Kind.BOTH) {
                 // a blink often starts with one eye a frame early: keep that start time
-                if (kind == Kind.NONE) since = t;
+                if (kind == Kind.NONE || t - since > UNEVEN) since = t; // a squint before it doesn't count
                 kind = Kind.BOTH;
                 pauseFired = false;
             }
+            lastBoth = t;
         } else if (kind == Kind.NONE) {
             if (rClosed && lOpen) { kind = Kind.RIGHT; since = t; }
             else if (lClosed && rOpen) { kind = Kind.LEFT; since = t; }
         }
 
-        if (kind == Kind.BOTH && !pauseFired && t - since >= pauseHold()) {
+        boolean shut = (solo == Kind.LEFT || r > right.shutThr()) && (solo == Kind.RIGHT || l > left.shutThr());
+        if (kind == Kind.BOTH && !pauseFired && shut && rClosed && lClosed && t - since >= pauseHold()) {
             pauseFired = true;
             events.add(Event.TOGGLE_PAUSE);
             lastEvent = t;
         }
 
-        if (kind != Kind.NONE && rOpen && lOpen) {
-            double dur = t - since;
+        if (rClosed || lClosed) halfFrom = Double.NaN;
+        else if (Double.isNaN(halfFrom)) halfFrom = t;
+        boolean over = (rOpen && lOpen) || t - halfFrom >= HALF_OPEN;
+        if (kind != Kind.NONE && over) {
+            double dur = (rOpen && lOpen ? t : halfFrom) - since;
+            if (kind == Kind.BOTH) dur = Math.min(dur, lastBoth + UNEVEN - since); // one eye slow to open
             boolean ok = t - lastEvent >= refractory;
             if (kind == Kind.BOTH && !pauseFired && dur >= minBlink && dur < pauseHold() && ok) {
                 events.add(Event.CLICK);
@@ -116,12 +153,32 @@ public class BlinkDetector {
         return events;
     }
 
+    /** Does one eye stay closed while the other one works? Then the other one decides alone. */
+    private void updateSolo(double t, boolean rOpen, boolean lOpen) {
+        if (rOpen) rBadFrom = Double.NaN;
+        else if (lOpen && Double.isNaN(rBadFrom)) rBadFrom = t;
+        if (lOpen) lBadFrom = Double.NaN;
+        else if (rOpen && Double.isNaN(lBadFrom)) lBadFrom = t;
+        if (!rOpen || !lOpen) bothOpenFrom = Double.NaN;
+        else if (Double.isNaN(bothOpenFrom)) bothOpenFrom = t;
+
+        Kind before = solo;
+        if (solo == Kind.NONE) {
+            if (lOpen && t - rBadFrom >= soloAfter) solo = Kind.LEFT;
+            else if (rOpen && t - lBadFrom >= soloAfter) solo = Kind.RIGHT;
+        } else if (t - bothOpenFrom >= 0.5) {
+            solo = Kind.NONE;
+        }
+        if (solo != before) kind = Kind.NONE; // the long closed eye was not a blink
+    }
+
     /** Drop a closure in progress; the eyes must be seen open before the next one counts. */
     public void reset() {
         kind = Kind.NONE;
         pauseFired = false;
         moving = false;
         waitOpen = true;
+        halfFrom = shutFrom = rBadFrom = lBadFrom = bothOpenFrom = Double.NaN;
     }
 
     /** True while an eye is closing/closed and briefly after: don't move the cursor then. */
