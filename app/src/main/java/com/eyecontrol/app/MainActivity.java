@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
         TextView title = text("שליטה עם העיניים", 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
-        col.addView(text("גרסה 0.2: הראש מזיז את הסמן, העיניים לוחצות.", 15));
+        col.addView(text("גרסה 0.3: הראש מזיז את הסמן, העיניים לוחצות.", 15));
 
         col.addView(header("1. הרשאות"));
         cameraState = text("", 15);
