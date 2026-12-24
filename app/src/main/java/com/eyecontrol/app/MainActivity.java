@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -15,6 +16,8 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -22,12 +25,6 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 
 /**
  * The app's one screen: permissions, start/stop, settings and help.
@@ -45,10 +42,10 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
 
     private String status = "", liveText = "";
-    private boolean night, connected;
+    private boolean night, connected, wasRunning;
     /** Android will not show the camera question again: only the settings page can help. */
     private boolean cameraBlocked;
-    private long askedAt;
+    private long askedAt, pausedAt, rotatedAt;
     private AlertDialog dialog;
     private int asking; // which question is open, 0 = none
 
@@ -70,31 +67,35 @@ public class MainActivity extends Activity {
         super.onCreate(b);
 
         scroll = new ScrollView(this);
-        // Android 15 draws apps under the status and navigation bars: keep out of them.
-        // On older versions these insets are already taken care of and arrive as 0.
-        ViewCompat.setOnApplyWindowInsetsListener(scroll, (v, in) -> {
-            Insets i = in.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            v.setPadding(i.left, i.top, i.right, i.bottom);
-            return WindowInsetsCompat.CONSUMED;
-        });
-        if (Build.VERSION.SDK_INT >= 35) {
-            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), scroll);
-            bars.setAppearanceLightStatusBars(!night);
-            bars.setAppearanceLightNavigationBars(!night);
-        }
-        Object kept = getLastNonConfigurationInstance(); // rotation: the last status is still true
+        Object[] kept = (Object[]) getLastNonConfigurationInstance(); // after a rotation
         if (kept != null) {
-            status = ((String[]) kept)[0];
-            liveText = ((String[]) kept)[1];
+            status = (String) kept[0];
+            liveText = (String) kept[1];
+            rotatedAt = (Long) kept[2];
         }
         if (b != null) cameraBlocked = b.getBoolean("cameraBlocked");
         build();
         setContentView(scroll);
+        if (Build.VERSION.SDK_INT >= 35) drawBetweenBars();
         if (b != null) {
-            int y = b.getInt("scrollY");
-            scroll.post(() -> scroll.scrollTo(0, y));
+            float at = b.getFloat("scroll");
+            scroll.post(() -> scroll.scrollTo(0, Math.round(at * scroll.getChildAt(0).getHeight())));
             if (b.getInt("asking") != 0) ask(b.getInt("asking"));
         }
+    }
+
+    /** Android 15 puts apps under the status and navigation bars: keep the content out of them. */
+    @android.annotation.TargetApi(35)
+    private void drawBetweenBars() {
+        scroll.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        int dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS; // dark icons
+        WindowInsetsController bars = getWindow().getInsetsController(); // only after setContentView
+        if (bars != null) bars.setSystemBarsAppearance(night ? 0 : dark, dark);
     }
 
     /** Fills the screen from the saved settings. Called again after a reset to defaults. */
@@ -192,6 +193,9 @@ public class MainActivity extends Activity {
             @Override
             public void onStatus(String t, boolean running) {
                 runOnUiThread(() -> {
+                    // "no face" comes with every camera frame: nothing new, nothing to redraw
+                    if (t.equals(status) && running == wasRunning
+                            && connected == (EyeControlService.get() != null)) return;
                     status = t;
                     if (!running) showLive("");
                     refresh();
@@ -204,7 +208,8 @@ public class MainActivity extends Activity {
             }
         });
         // The service answers with a general "running"; after a rotation keep the exact words.
-        if (getLastNonConfigurationInstance() != null && !kept.isEmpty()) status = kept;
+        if (rotatedAt != 0 && SystemClock.uptimeMillis() - rotatedAt < 3000 && !kept.isEmpty()) status = kept;
+        rotatedAt = 0;
         refresh();
         scroll.removeCallbacks(watch);
         scroll.postDelayed(watch, 1000);
@@ -213,6 +218,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        pausedAt = SystemClock.uptimeMillis();
         EyeControlService.setStatusListener(null);
         scroll.removeCallbacks(watch);
     }
@@ -220,14 +226,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("scrollY", scroll.getScrollY());
+        out.putFloat("scroll", scroll.getScrollY() / (float) Math.max(1, scroll.getChildAt(0).getHeight()));
         out.putInt("asking", asking);
         out.putBoolean("cameraBlocked", cameraBlocked);
     }
 
     @Override
     public Object onRetainNonConfigurationInstance() {
-        return new String[] {status, liveText};
+        return new Object[] {status, liveText, pausedAt};
     }
 
     @Override
@@ -240,9 +246,10 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         if (results.length > 0) {
+            boolean before = cameraBlocked;
             cameraBlocked = !hasCamera() && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA);
             // Answered at once = Android showed no question, so go to the settings page right away.
-            if (cameraBlocked && SystemClock.uptimeMillis() - askedAt < 500) openAppInfo();
+            if (cameraBlocked && (before || SystemClock.uptimeMillis() - askedAt < 500)) openAppInfo();
         }
         refresh();
     }
@@ -252,7 +259,7 @@ public class MainActivity extends Activity {
         boolean cam = hasCamera();
         EyeControlService s = EyeControlService.get();
         connected = s != null;
-        boolean running = connected && s.isRunning();
+        boolean running = wasRunning = connected && s.isRunning();
         if (cam) cameraBlocked = false;
         cameraState.setText(cam ? "✓ מצלמה מאושרת" : cameraBlocked
                 ? "✗ המצלמה חסומה. לאישור: דף האפליקציה > הרשאות > מצלמה > לאשר"
@@ -303,10 +310,6 @@ public class MainActivity extends Activity {
     }
 
     private void askCamera() {
-        if (cameraBlocked) {
-            openAppInfo();
-            return;
-        }
         askedAt = SystemClock.uptimeMillis();
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[] {Manifest.permission.CAMERA,
@@ -351,8 +354,8 @@ public class MainActivity extends Activity {
                 .setNegativeButton("ביטול", (d, w) -> asking = 0)
                 .setOnCancelListener(d -> asking = 0)
                 .create();
-        dialog.getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         dialog.show();
+        dialog.getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         for (int which : new int[] {AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE}) {
             Button b = dialog.getButton(which);
             b.setMinHeight(dp(TOUCH));
