@@ -57,6 +57,8 @@ public class FaceTracker {
     private ExecutorService executor;
     private FaceLandmarker landmarker;
     private ProcessCameraProvider provider;
+    private ImageAnalysis analysis;
+    private boolean stopped; // main thread only
     private long lastTs = -1;
 
     public FaceTracker(Context context, LifecycleOwner owner, Listener listener) {
@@ -88,9 +90,11 @@ public class FaceTracker {
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(context);
         future.addListener(() -> {
+            // stop() may have come first (quick start/stop): don't bind the camera after it.
+            if (stopped) return;
             try {
                 provider = future.get();
-                ImageAnalysis analysis = new ImageAnalysis.Builder()
+                analysis = new ImageAnalysis.Builder()
                         .setResolutionSelector(new ResolutionSelector.Builder()
                                 .setResolutionStrategy(new ResolutionStrategy(new Size(640, 480),
                                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
@@ -107,8 +111,16 @@ public class FaceTracker {
         }, ContextCompat.getMainExecutor(context));
     }
 
+    /** Call on the main thread when the screen rotates (Surface.ROTATION_*), so frames stay upright. */
+    public void setTargetRotation(int rotation) {
+        ImageAnalysis a = analysis;
+        if (a != null && !stopped) a.setTargetRotation(rotation);
+    }
+
     /** Call on the main thread. */
     public void stop() {
+        stopped = true;
+        analysis = null;
         if (provider != null) provider.unbindAll();
         provider = null;
         if (executor != null) {
