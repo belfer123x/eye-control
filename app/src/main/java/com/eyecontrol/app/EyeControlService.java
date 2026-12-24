@@ -263,6 +263,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         running = true;
         everSawFrame = false;
         noFaceShown = false;
+        calibrationFailed = false;
         cameraTries = 0;
         lastFaceMs = SystemClock.uptimeMillis();
         startTracker();
@@ -398,6 +399,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך ללחוץ התחלה קודם");
             return;
         }
+        calibrationFailed = false;
         controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
         status(CALIBRATING);
     }
