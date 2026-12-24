@@ -42,12 +42,14 @@ public class MenuOverlay extends View {
     @Override
     protected void onDraw(Canvas c) {
         float[] h = menu.handle();
-        // The window may be only a part of the screen, but everything is drawn in screen pixels.
-        if (menu.isOpen()) {
+        // Everything is in screen pixels, but the window may be only the strip around the handle.
+        // It can be a frame late after opening or closing, so go by its real size.
+        boolean strip = getHeight() <= (int) Math.ceil(h[3]) - (int) h[1];
+        if (strip) {
+            c.translate(getWidth() - h[2], -(int) h[1]);
+        } else if (menu.isOpen()) {
             c.drawColor(0x99000000);
             for (int i = 0; i < menu.count(); i++) drawButton(c, i);
-        } else {
-            c.translate(getWidth() - h[2], -(float) (int) h[1]);
         }
         boolean busy = menu.isOpen() || menu.isArmed();
         box.set(h[2] - 14 * d, h[1] + 8 * d, h[2] + 8 * d, h[3] - 8 * d);

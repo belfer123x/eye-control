@@ -498,10 +498,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         @Override
         public void run() {
             if (menuView == null) return;
-            if (menu.tick(SystemClock.uptimeMillis() / 1000.0)) status("פועל");
+            boolean ranOut = menu.tick(SystemClock.uptimeMillis() / 1000.0);
+            if (ranOut) status("פועל");
             int[] s = screenSize();
-            menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
-            placeMenu(s);
+            if (menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density) || ranOut) placeMenu(s);
             main.postDelayed(this, 500);
         }
     };
@@ -639,7 +639,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     /** Hold (so the app picks the thing up), move slowly, wait a moment, let go. One finger all the way. */
-    private void drag(float x1, float y1, float x2, float y2) {
+    private void drag(float fromX, float fromY, float toX, float toY) {
+        // Whole pixels: Android drops the finger if a stroke starts even a hair away from where the last one ended.
+        int x1 = Math.round(fromX), y1 = Math.round(fromY), x2 = Math.round(toX), y2 = Math.round(toY);
         GestureDescription.StrokeDescription hold =
                 new GestureDescription.StrokeDescription(line(x1, y1, x1, y1), 0, DRAG_HOLD_MS, true);
         GestureDescription.StrokeDescription move = hold.continueStroke(line(x1, y1, x2, y2), 0, DRAG_MOVE_MS, true);
