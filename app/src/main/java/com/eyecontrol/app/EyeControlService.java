@@ -699,7 +699,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         @Override
         public void run() {
             if (menuView == null) return;
-            if (menu.tick(SystemClock.uptimeMillis() / 1000.0)) status("פועל");
+            if (menu.tick(SystemClock.uptimeMillis() / 1000.0)) status(stateText());
             int[] s = screenSize();
             menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
             placeMenu(s);
@@ -763,7 +763,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         // A wink (long press) on the menu counts as a tap on it, so it never reaches the app below.
         boolean wink = a.type == Controller.ActionType.LONG_PRESS && menu.covers(a.x, a.y);
         if (!tap && !wink) return false;
-        boolean wasOpen = menu.isOpen();
+        boolean wasOpen = menu.isOpen(), wasArmed = menu.isArmed();
         menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
         ActionMenu.Result r = menu.tap(SystemClock.uptimeMillis() / 1000.0, a.x, a.y);
         if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
@@ -773,6 +773,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             if (wasOpen) requestScan();
         }
         performMenu(r, s);
+        if (wasArmed && !menu.isArmed()) status(stateText()); // done or cancelled: "where?" is over
         return true;
     }
 
