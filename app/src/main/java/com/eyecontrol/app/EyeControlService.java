@@ -693,16 +693,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private final ActionMenu menu = new ActionMenu();
     private MenuOverlay menuView;
     private WindowManager.LayoutParams menuParams;
+    private long dragEndsMs; // 0 = no drag is moving now
 
     /** Follows screen rotation and drops an armed mode that waited too long. */
     private final Runnable menuTick = new Runnable() {
         @Override
         public void run() {
             if (menuView == null) return;
-            if (menu.tick(SystemClock.uptimeMillis() / 1000.0)) status("פועל");
+            boolean ranOut = menu.tick(SystemClock.uptimeMillis() / 1000.0);
+            if (ranOut) status("פועל");
             int[] s = screenSize();
-            menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
-            placeMenu(s);
+            if (menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density) || ranOut) placeMenu(s);
             main.postDelayed(this, 500);
         }
     };
@@ -760,12 +761,19 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private boolean menuTook(Controller.Action a, int[] s) {
         if (menuView == null) return false;
         boolean tap = a.type == Controller.ActionType.TAP;
+        boolean gesture = tap || a.type == Controller.ActionType.LONG_PRESS
+                || a.type == Controller.ActionType.SCROLL_DOWN || a.type == Controller.ActionType.SCROLL_UP;
+        // Any new gesture would cut off a drag that is still moving, and drop the thing halfway.
+        if (gesture && SystemClock.uptimeMillis() < dragEndsMs) return true;
         // A wink (long press) on the menu counts as a tap on it, so it never reaches the app below.
         boolean wink = a.type == Controller.ActionType.LONG_PRESS && menu.covers(a.x, a.y);
         if (!tap && !wink) return false;
+        double now = SystemClock.uptimeMillis() / 1000.0;
+        // The screen may have turned, or an armed mode run out, since the last menuTick: redraw here too.
+        boolean moved = menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
+        if (menu.tick(now) || moved) placeMenu(s);
         boolean wasOpen = menu.isOpen();
-        menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
-        ActionMenu.Result r = menu.tap(SystemClock.uptimeMillis() / 1000.0, a.x, a.y);
+        ActionMenu.Result r = menu.tap(now, a.x, a.y);
         if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
         placeMenu(s);
         if (menu.isOpen() != wasOpen) {
@@ -840,21 +848,23 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     /** Hold (so the app picks the thing up), move slowly, wait a moment, let go. One finger all the way. */
-    private void drag(float x1, float y1, float x2, float y2) {
+    private void drag(float fromX, float fromY, float toX, float toY) {
+        // Whole pixels: Android drops the finger if a stroke starts even a hair away from where the last one ended.
+        int x1 = Math.round(fromX), y1 = Math.round(fromY), x2 = Math.round(toX), y2 = Math.round(toY);
         GestureDescription.StrokeDescription hold =
                 new GestureDescription.StrokeDescription(line(x1, y1, x1, y1), 0, DRAG_HOLD_MS, true);
         GestureDescription.StrokeDescription move = hold.continueStroke(line(x1, y1, x2, y2), 0, DRAG_MOVE_MS, true);
         GestureDescription.StrokeDescription drop = move.continueStroke(line(x2, y2, x2, y2), 0, DRAG_DROP_MS, false);
-        strokes(hold, move, drop);
+        dragEndsMs = SystemClock.uptimeMillis() + DRAG_HOLD_MS + DRAG_MOVE_MS + DRAG_DROP_MS + 500;
+        strokes(new GestureDescription.StrokeDescription[] {hold, move, drop}, 0);
     }
 
     /** Sends strokes one after the other; each continues the one before, so it can only go out when that one ended. */
-    private void strokes(GestureDescription.StrokeDescription... list) {
-        strokes(list, 0);
-    }
-
     private void strokes(GestureDescription.StrokeDescription[] list, int i) {
-        if (i >= list.length) return;
+        if (i >= list.length) {
+            dragEndsMs = 0;
+            return;
+        }
         boolean sent = dispatchGesture(new GestureDescription.Builder().addStroke(list[i]).build(),
                 new GestureResultCallback() {
                     @Override
@@ -864,10 +874,14 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
                     @Override
                     public void onCancelled(GestureDescription g) {
+                        dragEndsMs = 0;
                         status("הגרירה נעצרה באמצע. אפשר לנסות שוב");
                     }
                 }, main);
-        if (!sent) status("הגרירה לא הצליחה. אפשר לנסות שוב");
+        if (!sent) {
+            dragEndsMs = 0;
+            status("הגרירה לא הצליחה. אפשר לנסות שוב");
+        }
     }
 
     private void status(String text) {
