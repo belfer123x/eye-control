@@ -87,7 +87,6 @@ public class PracticeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (frame.getChildCount() == 0 || waiting) start();
         EyeControlService.setStatusListener(new EyeControlService.StatusListener() {
             @Override
             public void onStatus(String t, boolean running) {
@@ -102,6 +101,8 @@ public class PracticeActivity extends Activity {
             public void onLive(String t) {
             }
         });
+        // after the listener, which reports at once and would replace the instructions
+        if (frame.getChildCount() == 0 || waiting) start();
     }
 
     @Override
@@ -177,6 +178,7 @@ public class PracticeActivity extends Activity {
     }
 
     private void showSummary(String note) {
+        if (practice == null) return; // a click that was on its way when the round ended
         Practice.Summary s = practice.summary();
         practice = null;
         main.removeCallbacks(tick);

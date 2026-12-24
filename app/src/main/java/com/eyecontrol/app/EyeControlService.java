@@ -18,6 +18,8 @@ import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -42,6 +44,7 @@ import com.eyecontrol.app.core.Controller;
 import com.eyecontrol.app.core.MenuLayout;
 import com.eyecontrol.app.core.Panel;
 import com.eyecontrol.app.core.Swipe;
+import com.eyecontrol.app.core.Recording;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -84,6 +87,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private final Controller.Config config = new Controller.Config();
     private Controller controller;
     private FaceTracker tracker;
+    private ToneGenerator tones;
     private WindowManager wm;
     private CursorView cursor, target;
     private WindowManager.LayoutParams cursorParams, targetParams;
@@ -279,6 +283,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void stopControl() {
         if (!running) return;
         running = false;
+        DiagnosticsView.stop();
         main.removeCallbacks(everySecond);
         getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);
         if (tracker != null) tracker.stop();
@@ -287,6 +292,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         panels.close();
         tab.close();
         hideCursor();
+        releaseTones();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
     }
@@ -319,6 +325,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void dropFace() {
         int[] s = screenSize();
         controller.noFace(s[0], s[1]);
+        DiagnosticsView.noFace(SystemClock.uptimeMillis(), s);
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -336,6 +343,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             return;
         }
         controller.requestCenter();
+        DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.CENTER);
         status("מתמרכז: הסתכלו ישר על מרכז המסך");
     }
 
@@ -345,7 +353,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             status("צריך ללחוץ התחלה קודם");
             return;
         }
-        controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
+        double now = SystemClock.uptimeMillis() / 1000.0;
+        controller.startCalibration(now);
+        DiagnosticsView.command(now, Recording.CALIBRATE);
         status("כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה");
     }
 
@@ -576,6 +586,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
+        DiagnosticsView.frame(timeMs, x, y, blend, s, config, controller, o);
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
@@ -585,6 +596,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         boolean busy = o.centering || o.calibIndex >= 0;
         panels.frame(o.x, o.y, s[0], s[1], busy);
         tab.frame(o.x, o.y, s[0], s[1], busy);
+        if (o.clickReady) beep(ToneGenerator.TONE_PROP_BEEP);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
     }
@@ -599,6 +611,22 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         l.onLive(String.format(Locale.US,
                 "עין ימין %.2f (פתוחה %.2f, עצומה %.2f)\nעין שמאל %.2f (פתוחה %.2f, עצומה %.2f)\nכפתורים על המסך: %d",
                 b[0], lv[0], lv[1], b[1], lv[2], lv[3], controller.snapper.targetCount()));
+    }
+
+    /** Heard with the eyes shut. Media volume; a phone that has no free audio track just stays quiet. */
+    private void beep(int tone) {
+        if (!config.sounds) return;
+        try {
+            if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
+            tones.startTone(tone, 500);
+        } catch (RuntimeException e) {
+            releaseTones();
+        }
+    }
+
+    private void releaseTones() {
+        if (tones != null) tones.release();
+        tones = null;
     }
 
     private void perform(Controller.Action a, int[] screen) {
@@ -625,9 +653,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case PAUSED:
                 longPressNext = false;
                 if (panels.content() == menu) panels.close();
+                beep(ToneGenerator.TONE_PROP_BEEP2);
                 status(runningText());
                 break;
             case RESUMED:
+                beep(ToneGenerator.TONE_PROP_ACK);
+                status(runningText());
+                break;
             case CENTERED:
                 status(runningText());
                 break;
@@ -719,6 +751,21 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, durationMs))
                 .build();
         dispatchGesture(g, null, null);
+    }
+
+    /** Starts the test log, with a new Controller so that the log holds everything a replay needs. */
+    public boolean startLog() {
+        if (!running || controller == null) return false;
+        boolean paused = controller.isPaused();
+        controller = new Controller(config);
+        DiagnosticsView.start(this, wm, overlayParams(WindowManager.LayoutParams.WRAP_CONTENT));
+        if (paused) {
+            controller.setPaused(true);
+            DiagnosticsView.command(SystemClock.uptimeMillis() / 1000.0, Recording.PAUSE);
+        }
+        requestScan();
+        status("מתמרכז: הסתכלו ישר על מרכז המסך");
+        return true;
     }
 
     private void status(String text) {
