@@ -39,6 +39,8 @@ class ButtonScanner {
     private static final int MAX_NODES = 3000;      // all windows together
     private static final int MAX_HIDDEN_NODES = 200; // of these, under a parent that says it's not visible
     private static final long MAX_MS = 120;         // for the whole scan
+    private static final long FAST_MS = 40;         // a walk shorter than this came from Android's cache
+    private static final long REFRESH_MS = 30;      // then spend up to this on reading the positions again
 
     private final AccessibilityService service;
     private final Handler main, background;
@@ -93,6 +95,7 @@ class ButtonScanner {
         TargetFilter filter = new TargetFilter();
         filter.minSizePx = 8 * density;
         filter.samePx = 4 * density;
+        List<Found> found = new ArrayList<>();
         try {
             List<AccessibilityWindowInfo> windows = new ArrayList<>(service.getWindows());
             // our own cursor (and other accessibility overlays) hide nothing and are no targets
@@ -100,20 +103,26 @@ class ButtonScanner {
             // top window first: if the time runs out, what is in front was looked at
             Collections.sort(windows, (a, b) -> Integer.compare(b.getLayer(), a.getLayer()));
             for (AccessibilityWindowInfo w : windows) addCover(filter, w);
+            long startMs = SystemClock.uptimeMillis();
             Budget budget = new Budget();
             for (AccessibilityWindowInfo w : windows) {
                 if (budget.empty()) break;
-                walk(w.getRoot(), w.getLayer(), filter, budget);
+                walk(w.getRoot(), w.getLayer(), found, budget);
             }
+            if (SystemClock.uptimeMillis() - startMs < FAST_MS) refresh(found);
         } catch (Exception ignored) {
             // windows can vanish while we look: just use what we found
+        }
+        for (Found f : found) {
+            if (!f.gone) filter.addTarget(f.r.left, f.r.top, f.r.right, f.r.bottom, f.layer);
+            recycle(f.node);
         }
         return filter.result(screenW, screenH);
     }
 
     private static void addCover(TargetFilter filter, AccessibilityWindowInfo w) {
         Rect r = new Rect();
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 30) {
             // the exact touchable shape: a window can take touches only at some edges
             Region region = new Region();
             w.getRegionInScreen(region);
@@ -122,6 +131,30 @@ class ButtonScanner {
         } else {
             w.getBoundsInScreen(r);
             filter.addCover(r.left, r.top, r.right, r.bottom, w.getLayer());
+        }
+    }
+
+    /** A clickable node. */
+    private static class Found {
+        final AccessibilityNodeInfo node;
+        final int layer;
+        final Rect r = new Rect();
+        boolean gone;
+
+        Found(AccessibilityNodeInfo node, int layer) {
+            this.node = node;
+            this.layer = layer;
+            node.getBoundsInScreen(r);
+        }
+    }
+
+    /** Some apps move things without telling: ask again where the buttons are, as far as the time allows. */
+    private static void refresh(List<Found> found) {
+        long endMs = SystemClock.uptimeMillis() + REFRESH_MS;
+        for (Found f : found) {
+            if (SystemClock.uptimeMillis() >= endMs) return;
+            f.gone = !f.node.refresh() || !f.node.isVisibleToUser();
+            if (!f.gone) f.node.getBoundsInScreen(f.r);
         }
     }
 
@@ -139,10 +172,9 @@ class ButtonScanner {
      * Breadth first, visible branches before hidden ones: a long page has thousands
      * of nodes outside the screen, and they must not use up the budget.
      */
-    private static void walk(AccessibilityNodeInfo root, int layer, TargetFilter filter, Budget budget) {
+    private static void walk(AccessibilityNodeInfo root, int layer, List<Found> found, Budget budget) {
         ArrayDeque<AccessibilityNodeInfo> visible = new ArrayDeque<>(), hidden = new ArrayDeque<>();
         if (root != null) visible.add(root);
-        Rect r = new Rect();
         try {
             while (!budget.empty()) {
                 AccessibilityNodeInfo n = visible.poll();
@@ -153,16 +185,15 @@ class ButtonScanner {
                 if (n == null) break;
                 budget.nodes--;
                 boolean shown = n.isVisibleToUser();
-                if (shown && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable())) {
-                    n.getBoundsInScreen(r);
-                    filter.addTarget(r.left, r.top, r.right, r.bottom, layer);
-                }
+                boolean target = shown
+                        && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable());
                 int children = n.getChildCount();
                 for (int i = 0; i < children && !budget.empty(); i++) {
                     AccessibilityNodeInfo c = n.getChild(i);
                     if (c != null) (shown ? visible : hidden).add(c);
                 }
-                recycle(n);
+                if (target) found.add(new Found(n, layer)); // recycled at the end of the scan
+                else recycle(n);
             }
         } finally {
             for (AccessibilityNodeInfo n : visible) recycle(n);
