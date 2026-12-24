@@ -37,7 +37,7 @@ class ButtonScanner {
     }
 
     private static final int MAX_NODES = 3000;      // all windows together
-    private static final int MAX_HIDDEN_NODES = 200; // of these, under a parent that says it's not visible
+    private static final int MAX_HIDDEN_NODES = 200; // of these, ones that say they are not visible
     private static final long MAX_MS = 120;         // for the whole scan
     private static final long FAST_MS = 40;         // a walk shorter than this came from Android's cache
     private static final long REFRESH_MS = 30;      // then spend up to this on reading the positions again
@@ -173,7 +173,7 @@ class ButtonScanner {
     }
 
     /**
-     * Breadth first, visible branches before hidden ones: a long page has thousands
+     * Breadth first, visible nodes before hidden ones: a long page has thousands
      * of nodes outside the screen, and they must not use up the budget.
      */
     private static void walk(AccessibilityNodeInfo root, int layer, List<Found> found, Budget budget) {
@@ -188,13 +188,12 @@ class ButtonScanner {
                 }
                 if (n == null) break;
                 budget.nodes--;
-                boolean shown = n.isVisibleToUser();
-                boolean target = shown
+                boolean target = n.isVisibleToUser()
                         && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable());
                 int children = n.getChildCount();
                 for (int i = 0; i < children && !budget.empty(); i++) {
                     AccessibilityNodeInfo c = n.getChild(i);
-                    if (c != null) (shown ? visible : hidden).add(c);
+                    if (c != null) (c.isVisibleToUser() ? visible : hidden).add(c);
                 }
                 if (target) found.add(new Found(n, layer)); // recycled at the end of the scan
                 else recycle(n);
