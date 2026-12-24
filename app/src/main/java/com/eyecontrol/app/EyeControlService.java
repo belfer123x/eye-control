@@ -101,6 +101,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private boolean noFaceShown;    // the "no face" status is on the screen now
     private int cameraTries;        // reopening the camera without getting a picture
     private long lastFrameMs, flashUntilMs;
+    private long errorMs;           // when an error was shown, 0 = none on the screen
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -266,6 +267,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         running = true;
         everSawFrame = false;
         noFaceShown = false;
+        errorMs = 0;
         cameraTries = 0;
         lastFaceMs = SystemClock.uptimeMillis();
         startTracker();
@@ -338,6 +340,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         } else if (tracker == null) {
             cameraTries = 0;
             lastFaceMs = SystemClock.uptimeMillis();
+            if (controller.isCalibrating()) controller.startCalibration(lastFaceMs / 1000.0); // from the first dot
             startTracker();
             main.post(periodicScan);
         }
@@ -364,6 +367,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** An error from the tracker. Only a camera that never gave a picture ends the control. */
     private void trackerFailed(int id, String message) {
         if (!running || id != session) return;
+        errorMs = SystemClock.uptimeMillis();
         status("שגיאה: " + message);
         if (everSawFrame) return; // the watchdog opens it again if the pictures really stopped
         main.postDelayed(() -> {
@@ -599,7 +603,14 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         @Override
         public void onFace(float[] x, float[] y, Map<String, Float> blend, int frameW, int frameH, long timeMs) {
             main.post(() -> {
-                if (gotFrame(id)) handleFace(x, y, blend, timeMs);
+                if (!gotFrame(id)) return;
+                try {
+                    handleFace(x, y, blend, timeMs);
+                } catch (RuntimeException e) {
+                    // One bad frame must not crash the service: Android then keeps it off until
+                    // somebody turns it on again by hand in the settings.
+                    Log.w(TAG, "frame failed", e);
+                }
             });
         }
 
@@ -624,6 +635,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (cameraTries > 0) { // the camera is back
             cameraTries = 0;
             noFaceShown = false;
+            status(stateText());
+        }
+        if (errorMs != 0 && lastFrameMs - errorMs > FIRST_ERROR_MS) { // pictures keep coming: it passed
+            errorMs = 0;
             status(stateText());
         }
         return true;
