@@ -17,6 +17,7 @@ import android.content.res.Configuration;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
@@ -29,6 +30,7 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -39,6 +41,7 @@ import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.ActionMenu;
 import com.eyecontrol.app.core.Controller;
+import com.eyecontrol.app.core.ScrollPlan;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -689,11 +692,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 gesture(a.x, a.y, a.x, a.y, 800);
                 flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
-            case SCROLL_DOWN: // finger moves up = content scrolls down
-                gesture(screen[0] / 2f, screen[1] * 0.70f, screen[0] / 2f, screen[1] * 0.35f, 350);
+            case SCROLL_DOWN: // the list under the cursor
+                swipe(ScrollPlan.scroll(true, screen[0], screen[1], a.x, a.y, keyboardTop()));
                 break;
             case SCROLL_UP:
-                gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
+                swipe(ScrollPlan.scroll(false, screen[0], screen[1], a.x, a.y, keyboardTop()));
                 break;
             case PAUSED:
                 status(PAUSED);
@@ -724,6 +727,27 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         } catch (RuntimeException e) {
             Log.w(TAG, "gesture failed", e);
         }
+    }
+
+    /** Sends a stroke of ScrollPlan. Null = no room above the keyboard, and a swipe on the keyboard would type. */
+    private void swipe(float[] p) {
+        if (p == null) status("אין מקום לגלילה מעל המקלדת. אפשר לסגור אותה ולנסות שוב");
+        else gesture(p[0], p[1], p[2], p[3], (long) p[4]);
+    }
+
+    /** The y where the on-screen keyboard starts. */
+    private int keyboardTop() {
+        try {
+            for (AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                Rect r = new Rect();
+                w.getBoundsInScreen(r);
+                if (!r.isEmpty()) return r.top;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot look for the keyboard", e);
+        }
+        return ScrollPlan.NO_KEYBOARD;
     }
 
     // ---- action menu
@@ -849,17 +873,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case DRAG:
                 drag(r.x, r.y, r.x2, r.y2);
                 break;
-            case SCROLL_DOWN: // same strokes as the face gestures
-                gesture(w / 2, h * 0.70f, w / 2, h * 0.35f, 350);
+            case SCROLL_DOWN: // the cursor is on the menu, so scroll in the middle of the screen
+                swipe(ScrollPlan.scroll(true, s[0], s[1], w / 2, h / 2, keyboardTop()));
                 break;
             case SCROLL_UP:
-                gesture(w / 2, h * 0.35f, w / 2, h * 0.70f, 350);
+                swipe(ScrollPlan.scroll(false, s[0], s[1], w / 2, h / 2, keyboardTop()));
                 break;
-            case SWIPE_RIGHT: // away from the edges: a swipe from the edge means "back"
-                gesture(w * 0.20f, h / 2, w * 0.80f, h / 2, 250);
+            case SWIPE_RIGHT:
+                swipe(ScrollPlan.swipe(true, s[0], s[1], h / 2, keyboardTop()));
                 break;
             case SWIPE_LEFT:
-                gesture(w * 0.80f, h / 2, w * 0.20f, h / 2, 250);
+                swipe(ScrollPlan.swipe(false, s[0], s[1], h / 2, keyboardTop()));
                 break;
             case KEYBOARD:
                 toggleKeyboard();
