@@ -48,6 +48,15 @@ public class Controller {
         public double minCutoff() {
             return 3.0 * Math.pow(0.05, Math.max(0, Math.min(1, smoothing)));
         }
+
+        /**
+         * One Euro speed term: how much the smoothing lets go during a fast move.
+         * Must shrink with the slider too, or camera noise in the dark counts as
+         * speed and the slider does almost nothing. (0.0014 at the default.)
+         */
+        public double beta() {
+            return 0.004 * Math.pow(0.125, Math.max(0, Math.min(1, smoothing)));
+        }
     }
 
     public enum ActionType { TAP, LONG_PRESS, SCROLL_DOWN, SCROLL_UP, PAUSED, RESUMED, CENTERED, CALIBRATED, CALIBRATION_FAILED }
@@ -121,8 +130,8 @@ public class Controller {
 
     private void resetFilters() {
         appliedSmoothing = config.smoothing;
-        fx = new OneEuroFilter(config.minCutoff(), 0.01);
-        fy = new OneEuroFilter(config.minCutoff(), 0.01);
+        fx = new OneEuroFilter(config.minCutoff(), config.beta());
+        fy = new OneEuroFilter(config.minCutoff(), config.beta());
         stabilizer = new Stabilizer(config.deadZonePx);
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
         dwell.disarm();

@@ -31,6 +31,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -40,6 +41,8 @@ import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.Controller;
+import com.eyecontrol.app.core.MenuLayout;
+import com.eyecontrol.app.core.Panel;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -88,6 +91,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private WindowManager.LayoutParams cursorParams, targetParams;
     private int cursorSize, targetSize;
     private boolean running;
+    private boolean asleep; // the screen is off: no camera and no gestures until it is on again
     private long lastFaceMs, lastFrameMs, lastLiveMs;
     private boolean faceLost; // the status says there is no face
     private String lastStatus = "מוכן";
@@ -120,12 +124,17 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private volatile boolean scanQueued;
     private List<float[]> appButtons = new ArrayList<>();
     private PanelHost panels; // menu or keyboard
+    private PanelHost tab;    // the small button that opens the menu
+    private ActionMenu menu;
+    private boolean longPressNext; // chosen in the menu: the next click is a long press
 
     private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
             if (ACTION_STOP.equals(i.getAction())) stopControl();
             else if (ACTION_CENTER.equals(i.getAction())) recenter();
+            else if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) screenOff();
+            else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) screenOn();
         }
     };
 
@@ -141,6 +150,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("אין תמונה מהמצלמה. אולי אפליקציה אחרת משתמשת בה");
             }
             if (now - lastFaceMs > SCREEN_ON_MS) keepScreenOn(false);
+            if (panels.content() == menu && MenuLayout.expired(now, panels.lastUseMs(), lastFaceMs)) panels.close();
             main.postDelayed(this, 1000);
         }
     };
@@ -161,6 +171,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         return running;
     }
 
+    /** For practice: the cursor {x, y} in screen pixels, or null while nobody moves it (paused, no face). */
+    public float[] cursorAt() {
+        if (!running || cursor == null || controller.isPaused()
+                || SystemClock.uptimeMillis() - lastFaceMs > 500) return null;
+        return new float[] {cursorParams.x + cursorSize / 2f, cursorParams.y + cursorSize / 2f};
+    }
+
     // ------------------------------------------------------------ service lifecycle
 
     @Override
@@ -173,9 +190,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        panels = new PanelHost(this, wm, this::onPanelChanged);
+        panels = new PanelHost(this, wm, this::raiseCursor, this::updateTargets);
+        tab = new PanelHost(this, wm, this::raiseCursor, this::updateTargets);
+        menu = new ActionMenu(menuActions);
         IntentFilter f = new IntentFilter(ACTION_STOP);
         f.addAction(ACTION_CENTER);
+        f.addAction(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
         ContextCompat.registerReceiver(this, notificationReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
         scanThread = new HandlerThread("button-scan");
         scanThread.start();
@@ -229,9 +250,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         Prefs.load(this, config);
         controller = new Controller(config);
+        longPressNext = false;
+        int[] s = screenSize();
+        tab.open(tabContent, overlayParams(0), s[0], s[1]); // before the cursor, so it is under it
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         running = true;
+        asleep = false;
         faceLost = false;
         lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
         rotation = display().getRotation();
@@ -262,10 +287,41 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
         panels.close();
+        tab.close();
         hideCursor();
         releaseTones();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
+    }
+
+    /** Screen off (power button, lock): nobody means a tap now, and the camera must not keep watching. */
+    private void screenOff() {
+        if (!running || asleep) return;
+        asleep = true;
+        main.removeCallbacks(everySecond);
+        longPressNext = false;
+        if (panels.content() == menu) panels.close();
+        dropFace();
+        cursor.set(CursorView.State.NO_FACE, 0f);
+        hideTarget();
+        keepScreenOn(false);
+        lifecycle.setCurrentState(Lifecycle.State.CREATED); // closes the camera
+    }
+
+    /** Also on the lock screen, or someone who can't touch the phone couldn't unlock it. */
+    private void screenOn() {
+        if (!running || !asleep) return;
+        asleep = false;
+        lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
+        lifecycle.setCurrentState(Lifecycle.State.RESUMED);
+        main.post(everySecond);
+        recenter(); // the phone was probably moved meanwhile
+    }
+
+    /** No face: half a blink or a held mouth from before must not count when it returns. */
+    private void dropFace() {
+        int[] s = screenSize();
+        controller.noFace(s[0], s[1]);
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -428,7 +484,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             List<float[]> rects = findButtons();
             main.post(() -> {
                 appButtons = rects;
-                if (controller != null) controller.snapper.setTargets(panels.targets(rects));
+                updateTargets();
             });
         }, 250);
     }
@@ -494,8 +550,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     @Override
     public void onNoFace(long timeMs) {
         main.post(() -> {
-            if (!running || controller == null) return;
+            if (!running || asleep || controller == null) return;
             lastFrameMs = SystemClock.uptimeMillis();
+            dropFace();
             if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
             if (!faceLost && SystemClock.uptimeMillis() - lastFaceMs > 1500) {
                 faceLost = true;
@@ -513,7 +570,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
-        if (!running || controller == null || cursor == null) return;
+        if (!running || asleep || controller == null || cursor == null) return;
         lastFaceMs = lastFrameMs = SystemClock.uptimeMillis();
         keepScreenOn(true);
         if (faceLost) {
@@ -528,7 +585,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         cursor.set(st, o.progress);
         if (o.calibIndex >= 0) showTarget(o.calibX, o.calibY, o.calibProgress);
         else hideTarget();
-        panels.frame(o.x, o.y, s[0], s[1], o.centering || o.calibIndex >= 0);
+        boolean busy = o.centering || o.calibIndex >= 0;
+        panels.frame(o.x, o.y, s[0], s[1], busy);
+        tab.frame(o.x, o.y, s[0], s[1], busy);
         if (o.clickReady) beep(ToneGenerator.TONE_PROP_BEEP);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
@@ -568,7 +627,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 click(a.x, a.y);
                 break;
             case LONG_PRESS:
-                if (!panels.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
+                if (!panels.covers(a.x, a.y) && !tab.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
                 scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
@@ -584,6 +643,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case PAUSED:
+                longPressNext = false;
+                if (panels.content() == menu) panels.close();
+                status(runningText());
+                break;
             case RESUMED:
                 beep(a.type == Controller.ActionType.PAUSED ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_ACK);
                 status(runningText());
@@ -596,8 +659,60 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Every click goes through here, so one blink does one thing: panel, then click mode, then tap. */
     private void click(float x, float y) {
-        if (panels.click(x, y)) return;
-        gesture(x, y, x, y, 60);
+        if (panels.click(x, y) || tab.click(x, y)) return;
+        boolean longPress = longPressNext;
+        longPressNext = false;
+        gesture(x, y, x, y, longPress ? 800 : 60);
+    }
+
+    private final PanelHost.Content tabContent = new PanelHost.Content() {
+        @Override
+        public Panel layout(int w, int h, float density) {
+            return MenuLayout.tab(w, h, density);
+        }
+
+        @Override
+        public void onKey(Panel.Key key) {
+            int[] s = screenSize();
+            longPressNext = false; // opening the menu again also drops a long press that wasn't used
+            panels.open(menu, overlayParams(0), s[0], s[1]);
+        }
+    };
+
+    private final ActionMenu.Actions menuActions = new ActionMenu.Actions() {
+        @Override
+        public void closeMenu() {
+            panels.close();
+        }
+
+        @Override
+        public void system(int globalAction) {
+            if (!performGlobalAction(globalAction)) say("הפעולה לא זמינה כרגע");
+        }
+
+        @Override
+        public void armLongPress() {
+            longPressNext = true; // no time limit: it would turn a blink the person is still aiming into a tap
+            say("הלחיצה הבאה תהיה ארוכה: לכוון את הסמן ולעצום את שתי העיניים");
+        }
+
+        @Override
+        public void recenter() {
+            say("להסתכל ישר על מרכז המסך");
+            EyeControlService.this.recenter();
+        }
+
+        @Override
+        public void pause() {
+            controller.setPaused(true);
+            say(runningText());
+        }
+    };
+
+    /** For someone who is in another app, where our own screen isn't visible. */
+    private void say(String text) {
+        status(text);
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     /** Never starts on an open panel. */
@@ -605,13 +720,18 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
     }
 
-    /** A panel opened, closed or changed: newer windows cover older ones, so put the cursor back on top. */
-    private void onPanelChanged() {
-        if (cursor != null && panels.content() != null) {
+    /** Newer windows cover older ones. */
+    private void raiseCursor() {
+        if (cursor == null) return;
+        try {
             wm.removeViewImmediate(cursor);
-            wm.addView(cursor, cursorParams);
+        } catch (Exception ignored) {
         }
-        if (controller != null) controller.snapper.setTargets(panels.targets(appButtons));
+        wm.addView(cursor, cursorParams);
+    }
+
+    private void updateTargets() {
+        if (controller != null) controller.snapper.setTargets(panels.targets(tab.targets(appButtons)));
     }
 
     private void gesture(float x1, float y1, float x2, float y2, long durationMs) {

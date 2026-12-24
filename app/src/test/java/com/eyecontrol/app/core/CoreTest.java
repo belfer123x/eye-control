@@ -458,4 +458,37 @@ public class CoreTest {
         s.run(1.5, 7, 0, eyes(0.05f));
         assertEquals(W / 2f, s.last.x, 15);
     }
+
+    /** Average cursor movement per frame (px) with the head still and a noisy camera. */
+    static double shake(float smoothing) {
+        Controller.Config cfg = new Controller.Config();
+        cfg.smoothing = smoothing;
+        Sim s = new Sim(cfg);
+        Random rnd = new Random(5);
+        double path = 0;
+        float px = 0, py = 0;
+        for (int i = 0; i < 300; i++) {
+            s.run(1 / FPS, rnd.nextGaussian() * 0.3, rnd.nextGaussian() * 0.3, eyes(0.05f));
+            if (i > 60) path += Math.hypot(s.last.x - px, s.last.y - py);
+            px = s.last.x;
+            py = s.last.y;
+        }
+        return path / 239;
+    }
+
+    @Test
+    public void smoothingSliderReallySteadiesTheCursor() {
+        double low = shake(0f), mid = shake(0.5f), high = shake(1f);
+        assertTrue(low + " " + mid + " " + high, mid < low * 0.6 && high < mid * 0.6);
+    }
+
+    @Test
+    public void defaultSmoothingStillFollowsQuickly() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.run(0.25, 5, 0, eyes(0.05f));
+        float soon = s.last.x;
+        s.run(2, 5, 0, eyes(0.05f));
+        assertEquals(s.last.x, soon, 0.1f * (s.last.x - W / 2f));
+    }
 }

@@ -120,6 +120,8 @@ public class KeyboardTest {
         }
         float[] a = KeyboardLayout.place(W, H, TOP, BOTTOM, D, new float[] {0, 2000, W, 2150});
         assertEquals("field at the bottom: keyboard at the top", TOP, a[1], 0);
+        a = KeyboardLayout.place(W, H, TOP, BOTTOM, D, new float[] {0, 200, W, H - BOTTOM});
+        assertEquals("a whole-screen note: its first lines stay visible", H - BOTTOM, a[3], 0);
     }
 
     // ---------------------------------------------------------------- editing

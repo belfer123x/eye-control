@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
             EyeControlService s = runningService();
             if (s != null) s.recenter();
         }));
+        col.addView(button("תרגול", v -> startActivity(new Intent(this, PracticeActivity.class))));
         live = text("", 13);
         col.addView(live);
 
