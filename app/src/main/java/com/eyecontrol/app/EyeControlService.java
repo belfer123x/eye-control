@@ -439,9 +439,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         lastLiveMs = now;
         float[] b = controller.lastBlinkScores();
         float[] lv = controller.blink.levels();
+        // The frame is mirrored, so what the model calls "left" is the user's right eye.
         l.onLive(String.format(Locale.US,
                 "עין ימין %.2f (פתוחה %.2f, עצומה %.2f)\nעין שמאל %.2f (פתוחה %.2f, עצומה %.2f)\nכפתורים על המסך: %d",
-                b[0], lv[0], lv[1], b[1], lv[2], lv[3], controller.snapper.targetCount()));
+                b[1], lv[2], lv[3], b[0], lv[0], lv[1], controller.snapper.targetCount()));
     }
 
     private void perform(Controller.Action a, int[] screen) {
