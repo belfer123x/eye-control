@@ -75,6 +75,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final long TAP_FLASH_MS = 250;
     private static final String CALIBRATING = "כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה";
     private static final String PAUSED = "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
+    private static final String CALIBRATION_FAILED = "הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב";
     private static final String NO_FACE = "לא רואה פנים";
     private static final String NO_CAMERA = "המצלמה לא עונה. מנסה שוב";
 
@@ -97,6 +98,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private boolean noFaceShown;    // the "no face" status is on the screen now
     private int cameraTries;        // reopening the camera without getting a picture
     private long lastFrameMs, flashUntilMs;
+    private boolean calibrationFailed; // say it again after the centering that follows
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -663,11 +665,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול נשמר. עכשיו הסתכלו ישר על מרכז המסך");
                 break;
             case CALIBRATION_FAILED:
-                status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
+                calibrationFailed = true;
+                status(CALIBRATION_FAILED);
                 break;
             case RESUMED:
             case CENTERED: // can also happen while paused
-                status(stateText());
+                status(calibrationFailed && !controller.isPaused() ? CALIBRATION_FAILED : stateText());
+                calibrationFailed = false;
                 break;
         }
     }
