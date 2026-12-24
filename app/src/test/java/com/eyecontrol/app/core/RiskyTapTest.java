@@ -34,6 +34,12 @@ public class RiskyTapTest {
     }
 
     @Test
+    public void ourOwnStopButton() {
+        risky("עצירה");
+        safe("התחלה", "מרכוז", "כיול");
+    }
+
+    @Test
     public void unrelatedWordsAreSafe() {
         safe("display", "Display settings", "recall", "Recall", "border", "sender", "callback", "preorders", "payload", "buyer",
                 "שלחן", "שולחן", "השלם", "השלם הרשמה", "שלום", "זמן", "מחר", "משלוח", "העברית", "אישור", "ביטול", "שיחה חדשה",

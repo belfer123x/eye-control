@@ -32,7 +32,8 @@ public class RiskyTap {
     // nouns: can come with ו, ל or ה in front
     private static final Set<String> NOUNS = set(
             "תשלום", "רכישה", "רכישת", "קנייה", "קניה", "הזמנה", "מחיקה", "מחיקת", "הסרה", "הסרת", "שליחה", "שליחת",
-            "התקשרות", "חיוג", "העברה", "העברת", "איפוס");
+            "התקשרות", "חיוג", "העברה", "העברת", "איפוס",
+            "עצירה"); // our own stop button: without hands nobody can start again
     private static final Set<String> ENGLISH = set(
             "pay", "payment", "buy", "purchase", "order", "checkout", "delete", "remove", "erase", "wipe", "send",
             "call", "dial", "transfer", "uninstall", "reset", "donate");
