@@ -32,6 +32,22 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
 
+      - name: Test summary
+        if: always()
+        run: |
+          total=0
+          for f in app/build/test-results/testDebugUnitTest/*.xml; do
+            [ -e "$f" ] || continue
+            tag=$(grep -o -m1 '<testsuite [^>]*>' "$f")
+            name=$(echo "$tag" | grep -o 'name="[^"]*"' | head -1 | cut -d'"' -f2)
+            tests=$(echo "$tag" | grep -o ' tests="[0-9]*"' | cut -d'"' -f2)
+            failed=$(echo "$tag" | grep -o 'failures="[0-9]*"' | cut -d'"' -f2)
+            errors=$(echo "$tag" | grep -o 'errors="[0-9]*"' | cut -d'"' -f2)
+            echo "$name: $tests tests, $failed failed, $errors errors"
+            total=$((total + tests))
+          done
+          echo "total: $total tests"
+
       - uses: actions/upload-artifact@v4
         with:
           name: eye-control-apk
