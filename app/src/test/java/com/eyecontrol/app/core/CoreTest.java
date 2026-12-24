@@ -214,10 +214,17 @@ public class CoreTest {
         Stabilizer st = new Stabilizer(16);
         Random rnd = new Random(3);
         float[] first = st.update(0, 500, 500);
+        float[] settled = null;
         for (int i = 1; i < 60; i++) {
             float[] p = st.update(i / FPS, 500 + (float) rnd.nextGaussian() * 4, 500 + (float) rnd.nextGaussian() * 4);
-            assertEquals(first[0], p[0], 0f);
-            assertEquals(first[1], p[1], 0f);
+            // the first second it may ease onto the average (within the noise), then it is frozen
+            assertEquals(first[0], p[0], 4f);
+            assertEquals(first[1], p[1], 4f);
+            if (i == 45) settled = p;
+            if (i > 45) {
+                assertEquals(settled[0], p[0], 0.01f);
+                assertEquals(settled[1], p[1], 0.01f);
+            }
         }
         // slow steady move: positions follow with no jump bigger than the step
         float prev = 500;
