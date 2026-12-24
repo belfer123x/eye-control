@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
@@ -22,7 +23,9 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -53,7 +56,7 @@ import java.util.Map;
  * Start/stop comes from MainActivity (so the app is on screen when the camera
  * starts, which Android requires).
  */
-public class EyeControlService extends AccessibilityService implements LifecycleOwner, FaceTracker.Listener {
+public class EyeControlService extends AccessibilityService implements LifecycleOwner {
 
     public interface StatusListener {
         void onStatus(String text, boolean running);
@@ -67,6 +70,15 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final String ACTION_STOP = "com.eyecontrol.app.STOP";
     private static final String ACTION_CENTER = "com.eyecontrol.app.CENTER";
     private static final int MAX_NODES = 600;
+    private static final String TAG = "EyeControlService";
+    private static final long NO_FACE_MS = 1500;       // then say "no face"
+    private static final long KEEP_ON_MS = 60_000;     // no face for this long: the screen may turn off
+    private static final long FIRST_ERROR_MS = 3000;   // an error and still no picture after this: give up
+    private static final long STALL_MS = 8000;         // no picture for this long: open the camera again
+    private static final long STALL_RETRY_MS = 30_000; // and then once in a while
+    private static final long TAP_FLASH_MS = 250;
+    private static final String CALIBRATING = "כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה";
+    private static final String PAUSED = "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
 
     private static volatile EyeControlService instance;
     private static StatusListener statusListener;
@@ -82,6 +94,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private int cursorSize, targetSize;
     private boolean running;
     private long lastFaceMs, lastLiveMs;
+    private int session;            // changes with every tracker start/stop: old callbacks are ignored
+    private boolean everSawFrame;   // since the user pressed start
+    private boolean noFaceShown;    // the "no face" status is on the screen now
+    private int cameraTries;        // reopening the camera without getting a picture
+    private long lastFrameMs, flashUntilMs;
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -93,6 +110,23 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         public void onReceive(Context c, Intent i) {
             if (ACTION_STOP.equals(i.getAction())) stopControl();
             else if (ACTION_CENTER.equals(i.getAction())) recenter();
+        }
+    };
+
+    /** Screen off: free the camera. Screen on (also on the lock screen): open it again. */
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            syncCameraWithScreen();
+        }
+    };
+
+    private final Runnable watchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            main.postDelayed(this, 1000);
+            checkHealth();
         }
     };
 
@@ -114,7 +148,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public static void setStatusListener(StatusListener l) {
         statusListener = l;
         EyeControlService s = instance;
-        if (s != null) s.status(s.running ? "פועל" : "מוכן");
+        if (s != null) s.status(s.stateText());
     }
 
     public boolean isRunning() {
@@ -131,11 +165,18 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     @Override
     protected void onServiceConnected() {
+        if (instance == this) return; // connected again: everything is ready
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         IntentFilter f = new IntentFilter(ACTION_STOP);
         f.addAction(ACTION_CENTER);
         ContextCompat.registerReceiver(this, notificationReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
+        // Only the system may send these three. USER_PRESENT comes from the system UI app, which
+        // is not the system user, so a "not exported" receiver would miss it.
+        IntentFilter screen = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        screen.addAction(Intent.ACTION_SCREEN_ON);
+        screen.addAction(Intent.ACTION_USER_PRESENT);
+        ContextCompat.registerReceiver(this, screenReceiver, screen, ContextCompat.RECEIVER_EXPORTED);
         scanThread = new HandlerThread("button-scan");
         scanThread.start();
         scanHandler = new Handler(scanThread.getLooper());
@@ -152,15 +193,37 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onInterrupt() {
     }
 
+    /** Rotation: keep the cursor and the calibration dot inside the new screen. */
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration c) {
+        super.onConfigurationChanged(c);
+        if (!running || cursor == null) return;
+        moveCursor(cursorParams.x + cursorSize / 2f, cursorParams.y + cursorSize / 2f);
+        hideTarget(); // the next frame puts it in the right place
+    }
+
+    /** The service was turned off in the phone settings: let go of everything now. */
+    @Override
+    public boolean onUnbind(Intent intent) {
+        stopControl();
+        if (instance == this) instance = null;
+        return super.onUnbind(intent);
+    }
+
     @Override
     public void onDestroy() {
         stopControl();
+        main.removeCallbacksAndMessages(null);
         try {
             unregisterReceiver(notificationReceiver);
         } catch (Exception ignored) {
         }
+        try {
+            unregisterReceiver(screenReceiver);
+        } catch (Exception ignored) {
+        }
         if (scanThread != null) scanThread.quitSafely();
-        instance = null;
+        if (instance == this) instance = null;
         lifecycle.setCurrentState(Lifecycle.State.DESTROYED);
         super.onDestroy();
     }
@@ -175,35 +238,135 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Call from the main thread while MainActivity is on screen. */
     public void startControl() {
-        if (running) return;
+        if (running || wm == null) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             status("צריך לאשר מצלמה קודם");
             return;
         }
         Prefs.load(this, config);
         controller = new Controller(config);
-        startAsForeground();
-        showCursor();
-        lifecycle.setCurrentState(Lifecycle.State.RESUMED);
-        tracker = new FaceTracker(this, this, this);
-        tracker.start();
+        try {
+            startAsForeground();
+        } catch (RuntimeException e) { // Android can refuse, for example when the app is not on screen
+            Log.w(TAG, "startForeground refused", e);
+            status("אנדרואיד לא אישר להפעיל עכשיו. כדאי לפתוח את האפליקציה ולנסות שוב");
+            return;
+        }
+        try {
+            showCursor();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot draw the cursor", e);
+            hideCursor();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            status("לא ניתן להציג את הסמן. כדאי לכבות ולהדליק את שירות הנגישות");
+            return;
+        }
         running = true;
+        everSawFrame = false;
+        noFaceShown = false;
+        cameraTries = 0;
         lastFaceMs = SystemClock.uptimeMillis();
+        startTracker();
+        if (!running) return; // the camera failed at once, stopControl already said why
+        main.postDelayed(watchdog, 1000);
         main.post(periodicScan);
         status(Prefs.hasGains(this) ? "פועל: הסתכלו ישר על מרכז המסך"
                 : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת");
     }
 
     public void stopControl() {
+        stopControl("נעצר");
+    }
+
+    private void stopControl(String why) {
         if (!running) return;
         running = false;
         main.removeCallbacks(periodicScan);
-        if (tracker != null) tracker.stop();
-        tracker = null;
-        lifecycle.setCurrentState(Lifecycle.State.CREATED);
+        main.removeCallbacks(watchdog);
+        stopTracker();
         hideCursor();
         stopForeground(STOP_FOREGROUND_REMOVE);
-        status("נעצר");
+        status(why);
+    }
+
+    /** Opens the camera. The foreground service must already be up. */
+    private void startTracker() {
+        if (!running || tracker != null) return;
+        int id = ++session;
+        lifecycle.setCurrentState(Lifecycle.State.RESUMED);
+        tracker = new FaceTracker(this, this, new TrackerListener(id));
+        try {
+            tracker.start();
+        } catch (RuntimeException | LinkageError e) { // LinkageError: no native library for this phone
+            Log.w(TAG, "tracker start failed", e);
+            trackerFailed(id, String.valueOf(e.getMessage()));
+        }
+        lastFrameMs = SystemClock.uptimeMillis(); // loading the face model takes a while
+    }
+
+    /** Frees the camera. Safe to call at any time, also twice. */
+    private void stopTracker() {
+        session++;
+        FaceTracker t = tracker;
+        tracker = null;
+        try {
+            if (t != null) t.stop();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "tracker stop failed", e);
+        }
+        lifecycle.setCurrentState(Lifecycle.State.CREATED); // also keeps a camera that arrives late closed
+    }
+
+    /**
+     * The foreground service stays up while the screen is off: Android would not let us start it
+     * again from the background, and without it there is no camera.
+     */
+    private void syncCameraWithScreen() {
+        if (!running) return;
+        if (!getSystemService(PowerManager.class).isInteractive()) {
+            stopTracker();
+            hideTarget();
+        } else if (tracker == null) {
+            cameraTries = 0;
+            lastFaceMs = SystemClock.uptimeMillis();
+            if (controller != null && !controller.isCalibrating()) controller.requestCenter(); // the phone was probably moved
+            startTracker();
+        }
+    }
+
+    /** Once a second while running. */
+    private void checkHealth() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastFaceMs > KEEP_ON_MS) keepScreenOn(false);
+        if (tracker == null) { // screen off, or we missed that it is on again
+            syncCameraWithScreen();
+            return;
+        }
+        if (now - lastFrameMs < (cameraTries == 0 ? STALL_MS : STALL_RETRY_MS)) return;
+        // Another app may be using the camera. Never give up here: without hands nobody can press start again.
+        cameraTries++;
+        if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
+        noFaceShown = true;
+        status("המצלמה לא עונה. מנסה שוב");
+        stopTracker();
+        startTracker();
+    }
+
+    /** An error from the tracker. Only a camera that never gave a picture ends the control. */
+    private void trackerFailed(int id, String message) {
+        if (!running || id != session) return;
+        status("שגיאה: " + message);
+        if (everSawFrame) return; // the watchdog opens it again if the pictures really stopped
+        main.postDelayed(() -> {
+            if (running && id == session && !everSawFrame) stopControl("המצלמה לא נפתחה: " + message);
+        }, FIRST_ERROR_MS);
+    }
+
+    /** What the status line says when nothing special happens. */
+    private String stateText() {
+        if (!running) return "מוכן";
+        if (controller.isCalibrating()) return CALIBRATING;
+        return controller.isPaused() ? PAUSED : "פועל";
     }
 
     /** Settings changed on the screen: apply them now. */
@@ -216,7 +379,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     public void recenter() {
-        if (controller != null) {
+        if (running && controller != null) {
             controller.requestCenter();
             status("מתמרכז: הסתכלו ישר על מרכז המסך");
         }
@@ -229,7 +392,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             return;
         }
         controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
-        status("כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה");
+        status(CALIBRATING);
     }
 
     private void startAsForeground() {
@@ -304,7 +467,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             target = new CursorView(this);
             targetParams = overlayParams(targetSize);
             place(targetParams, targetSize, x, y);
-            wm.addView(target, targetParams);
+            try {
+                wm.addView(target, targetParams);
+            } catch (RuntimeException e) { // the calibration goes on, only without its dot
+                Log.w(TAG, "cannot draw the calibration dot", e);
+            }
         }
         place(targetParams, targetSize, x, y);
         if (target.isAttachedToWindow()) wm.updateViewLayout(target, targetParams);
@@ -326,7 +493,24 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         p.y = Math.round(y - size / 2f);
     }
 
+    /**
+     * A hands-free user never touches the glass, so the phone would turn the screen off.
+     * The flag is on the cursor window, so it can never outlive it.
+     */
+    private void keepScreenOn(boolean on) {
+        if (cursor == null) return;
+        int f = on ? cursorParams.flags | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                : cursorParams.flags & ~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        if (f == cursorParams.flags) return;
+        cursorParams.flags = f;
+        if (cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
+    }
+
+    /** Always inside the screen: after a rotation the old place can be outside it. */
     private void moveCursor(float x, float y) {
+        int[] s = screenSize();
+        x = Math.max(0, Math.min(s[0] - 1, x));
+        y = Math.max(0, Math.min(s[1] - 1, y));
         place(cursorParams, cursorSize, x, y);
         if (cursor != null && cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
     }
@@ -394,34 +578,64 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     // ------------------------------------------------------------ camera results
 
-    @Override
-    public void onFace(float[] x, float[] y, Map<String, Float> blend, int frameW, int frameH, long timeMs) {
-        main.post(() -> handleFace(x, y, blend, timeMs));
+    /** One per tracker start, so results that arrive after a stop (or from before a restart) are dropped. */
+    private class TrackerListener implements FaceTracker.Listener {
+        private final int id;
+
+        TrackerListener(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public void onFace(float[] x, float[] y, Map<String, Float> blend, int frameW, int frameH, long timeMs) {
+            main.post(() -> {
+                if (gotFrame(id)) handleFace(x, y, blend, timeMs);
+            });
+        }
+
+        @Override
+        public void onNoFace(long timeMs) {
+            main.post(() -> {
+                if (gotFrame(id)) handleNoFace();
+            });
+        }
+
+        @Override
+        public void onError(String message) {
+            main.post(() -> trackerFailed(id, message));
+        }
     }
 
-    @Override
-    public void onNoFace(long timeMs) {
-        main.post(() -> {
-            if (!running || controller == null) return;
-            if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
-            if (SystemClock.uptimeMillis() - lastFaceMs > 1500) status("לא רואה פנים");
-        });
+    /** False = a late result of a tracker that was already stopped. */
+    private boolean gotFrame(int id) {
+        if (!running || id != session) return false;
+        lastFrameMs = SystemClock.uptimeMillis();
+        everSawFrame = true;
+        cameraTries = 0;
+        return true;
     }
 
-    @Override
-    public void onError(String message) {
-        main.post(() -> status("שגיאה: " + message));
+    private void handleNoFace() {
+        if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
+        if (noFaceShown || SystemClock.uptimeMillis() - lastFaceMs <= NO_FACE_MS) return;
+        noFaceShown = true;
+        status("לא רואה פנים");
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
         lastFaceMs = SystemClock.uptimeMillis();
+        if (noFaceShown) { // the face is back
+            noFaceShown = false;
+            status(stateText());
+        }
+        keepScreenOn(true);
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
         moveCursor(o.x, o.y);
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
-        cursor.set(st, o.progress);
+        cursor.set(st, lastFaceMs < flashUntilMs ? 1f : o.progress); // full ring = the tap was sent
         if (o.calibIndex >= 0) showTarget(o.calibX, o.calibY, o.calibProgress);
         else hideTarget();
         for (Controller.Action a : o.actions) perform(a, s);
@@ -444,9 +658,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         switch (a.type) {
             case TAP:
                 gesture(a.x, a.y, a.x, a.y, 60);
+                flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
             case LONG_PRESS:
                 gesture(a.x, a.y, a.x, a.y, 800);
+                flashUntilMs = SystemClock.uptimeMillis() + TAP_FLASH_MS;
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
                 gesture(screen[0] / 2f, screen[1] * 0.70f, screen[0] / 2f, screen[1] * 0.35f, 350);
@@ -455,7 +671,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
                 break;
             case PAUSED:
-                status("בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך");
+                status(PAUSED);
                 break;
             case CALIBRATED:
                 Prefs.saveGains(this, config.gains);
@@ -465,8 +681,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case RESUMED:
-            case CENTERED:
-                status("פועל");
+            case CENTERED: // can also happen while paused
+                status(stateText());
                 break;
         }
     }
@@ -478,7 +694,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         GestureDescription g = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, durationMs))
                 .build();
-        dispatchGesture(g, null, null);
+        try {
+            dispatchGesture(g, null, null);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "gesture failed", e);
+        }
     }
 
     private void status(String text) {
