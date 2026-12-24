@@ -70,9 +70,11 @@ public final class KeyboardLayout {
         float bottom = screenH - bottomInset;
         if (field == null) return new float[] {0, bottom - h, screenW, bottom};
         float below = bottom - field[3], above = field[1] - topInset;
-        boolean low = below >= h || (above < h && below >= above);
+        float min = Math.min(h, rows * MIN_KEY_HEIGHT_DP * density);
+        // a tall field (a note, a mail) leaves no room on either side: then keep its first lines visible
+        boolean low = below >= h || (above < h && below >= above) || above < min;
         // a field in the middle: slightly lower keys, rather than hiding what is being written
-        h = Math.max(Math.min(h, low ? below : above), Math.min(h, rows * MIN_KEY_HEIGHT_DP * density));
+        h = Math.max(Math.min(h, low ? below : above), min);
         return low ? new float[] {0, bottom - h, screenW, bottom} : new float[] {0, topInset, screenW, topInset + h};
     }
 
