@@ -31,7 +31,7 @@ import java.util.Locale;
  * core/Practice; this class shows them. The service's taps arrive here as touches, like in any app.
  */
 public class PracticeActivity extends Activity {
-    private static final int PLAIN = 0xFFFAFAFA, GREEN = 0xFFC8E6C9, RED = 0xFFFFCDD2;
+    private static final int PLAIN = 0xFFFAFAFA, GREEN = 0xFFC8E6C9;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout frame; // its padding keeps everything off the system bars
@@ -131,7 +131,7 @@ public class PracticeActivity extends Activity {
         target = new View(this);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(0xFF8E24AA); // not a color of the cursor
+        circle.setColor(0xFF1565C0); // darker than the cursor, so it shows on top
         target.setBackground(circle);
         target.setContentDescription("עיגול לתרגול");
         target.setClickable(true); // so the magnet finds it, like a button in any app
@@ -169,10 +169,11 @@ public class PracticeActivity extends Activity {
         if (t == Practice.Tap.IGNORED) return;
         boolean hit = t == Practice.Tap.HIT;
         hint.setText(hit ? "פגיעה!" : "כמעט. לנסות שוב");
+        if (!hit) return; // the target just stays; red would mean "no face"
         Field f = field;
-        f.setBackgroundColor(hit ? GREEN : RED);
+        f.setBackgroundColor(GREEN);
         main.postDelayed(() -> f.setBackgroundColor(PLAIN), 250);
-        if (hit) placeTarget();
+        placeTarget();
     }
 
     private void showSummary(String note) {

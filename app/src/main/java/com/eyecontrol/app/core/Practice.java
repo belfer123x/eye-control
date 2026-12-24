@@ -18,7 +18,7 @@ public class Practice {
     /** A comfortable size, a normal button, and the smallest button Android recommends. */
     static final float[] SIZES_DP = {96, 64, 48};
     static final float[][][] PLACES = {
-            {{0.5f, 0.5f}, {0.15f, 0.3f}, {0.85f, 0.7f}, {1f, 0.4f}, {0f, 0.6f}},
+            {{0.5f, 0.5f}, {0.3f, 0.3f}, {0.85f, 0.7f}, {1f, 0.4f}, {0f, 0.6f}},
             {{0.5f, 0.7f}, {0f, 0f}, {1f, 1f}, {0.3f, 0.4f}, {0.5f, 1f}},
             {{0.7f, 0.35f}, {1f, 0f}, {0f, 1f}, {0.35f, 0.65f}, {1f, 0.5f}},
     };
