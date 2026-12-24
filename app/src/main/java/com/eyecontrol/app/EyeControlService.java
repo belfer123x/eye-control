@@ -29,6 +29,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -38,6 +39,8 @@ import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.Controller;
+import com.eyecontrol.app.core.MenuLayout;
+import com.eyecontrol.app.core.Panel;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -118,6 +121,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private volatile boolean scanQueued;
     private List<float[]> appButtons = new ArrayList<>();
     private PanelHost panels; // menu or keyboard
+    private PanelHost tab;    // the small button that opens the menu
+    private ActionMenu menu;
+    private boolean longPressNext; // chosen in the menu: the next click is a long press
 
     private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
@@ -141,6 +147,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("אין תמונה מהמצלמה. אולי אפליקציה אחרת משתמשת בה");
             }
             if (now - lastFaceMs > SCREEN_ON_MS) keepScreenOn(false);
+            if (panels.content() == menu && MenuLayout.expired(now, panels.lastUseMs(), lastFaceMs)) panels.close();
             main.postDelayed(this, 1000);
         }
     };
@@ -173,7 +180,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        panels = new PanelHost(this, wm, this::onPanelChanged);
+        panels = new PanelHost(this, wm, this::raiseCursor, this::updateTargets);
+        tab = new PanelHost(this, wm, this::raiseCursor, this::updateTargets);
+        menu = new ActionMenu(menuActions);
         IntentFilter f = new IntentFilter(ACTION_STOP);
         f.addAction(ACTION_CENTER);
         f.addAction(Intent.ACTION_SCREEN_OFF);
@@ -231,6 +240,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         Prefs.load(this, config);
         controller = new Controller(config);
+        longPressNext = false;
+        int[] s = screenSize();
+        tab.open(tabContent, overlayParams(0), s[0], s[1]); // before the cursor, so it is under it
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         running = true;
@@ -265,6 +277,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
         panels.close();
+        tab.close();
         hideCursor();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
@@ -275,6 +288,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!running || asleep) return;
         asleep = true;
         main.removeCallbacks(everySecond);
+        longPressNext = false;
+        if (panels.content() == menu) panels.close();
         dropFace();
         cursor.set(CursorView.State.NO_FACE, 0f);
         hideTarget();
@@ -458,7 +473,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             List<float[]> rects = findButtons();
             main.post(() -> {
                 appButtons = rects;
-                if (controller != null) controller.snapper.setTargets(panels.targets(rects));
+                updateTargets();
             });
         }, 250);
     }
@@ -559,7 +574,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         cursor.set(st, o.progress);
         if (o.calibIndex >= 0) showTarget(o.calibX, o.calibY, o.calibProgress);
         else hideTarget();
-        panels.frame(o.x, o.y, s[0], s[1], o.centering || o.calibIndex >= 0);
+        boolean busy = o.centering || o.calibIndex >= 0;
+        panels.frame(o.x, o.y, s[0], s[1], busy);
+        tab.frame(o.x, o.y, s[0], s[1], busy);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
     }
@@ -582,7 +599,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 click(a.x, a.y);
                 break;
             case LONG_PRESS:
-                if (!panels.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
+                if (!panels.covers(a.x, a.y) && !tab.covers(a.x, a.y)) gesture(a.x, a.y, a.x, a.y, 800);
                 break;
             case SCROLL_DOWN: // finger moves up = content scrolls down
                 scroll(screen[0] / 2f, screen[1] * 0.70f, screen[1] * 0.35f);
@@ -598,6 +615,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case PAUSED:
+                longPressNext = false;
+                if (panels.content() == menu) panels.close();
+                status(runningText());
+                break;
             case RESUMED:
             case CENTERED:
                 status(runningText());
@@ -607,8 +628,60 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Every click goes through here, so one blink does one thing: panel, then click mode, then tap. */
     private void click(float x, float y) {
-        if (panels.click(x, y)) return;
-        gesture(x, y, x, y, 60);
+        if (panels.click(x, y) || tab.click(x, y)) return;
+        boolean longPress = longPressNext;
+        longPressNext = false;
+        gesture(x, y, x, y, longPress ? 800 : 60);
+    }
+
+    private final PanelHost.Content tabContent = new PanelHost.Content() {
+        @Override
+        public Panel layout(int w, int h, float density) {
+            return MenuLayout.tab(w, h, density);
+        }
+
+        @Override
+        public void onKey(Panel.Key key) {
+            int[] s = screenSize();
+            longPressNext = false; // opening the menu again also drops a long press that wasn't used
+            panels.open(menu, overlayParams(0), s[0], s[1]);
+        }
+    };
+
+    private final ActionMenu.Actions menuActions = new ActionMenu.Actions() {
+        @Override
+        public void closeMenu() {
+            panels.close();
+        }
+
+        @Override
+        public void system(int globalAction) {
+            if (!performGlobalAction(globalAction)) say("הפעולה לא זמינה כרגע");
+        }
+
+        @Override
+        public void armLongPress() {
+            longPressNext = true; // no time limit: it would turn a blink the person is still aiming into a tap
+            say("הלחיצה הבאה תהיה ארוכה: לכוון את הסמן ולעצום את שתי העיניים");
+        }
+
+        @Override
+        public void recenter() {
+            say("להסתכל ישר על מרכז המסך");
+            EyeControlService.this.recenter();
+        }
+
+        @Override
+        public void pause() {
+            controller.setPaused(true);
+            say(runningText());
+        }
+    };
+
+    /** For someone who is in another app, where our own screen isn't visible. */
+    private void say(String text) {
+        status(text);
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     /** Never starts on an open panel. */
@@ -616,13 +689,18 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!panels.covers(x, y1)) gesture(x, y1, x, y2, 350);
     }
 
-    /** A panel opened, closed or changed: newer windows cover older ones, so put the cursor back on top. */
-    private void onPanelChanged() {
-        if (cursor != null && panels.content() != null) {
+    /** Newer windows cover older ones. */
+    private void raiseCursor() {
+        if (cursor == null) return;
+        try {
             wm.removeViewImmediate(cursor);
-            wm.addView(cursor, cursorParams);
+        } catch (Exception ignored) {
         }
-        if (controller != null) controller.snapper.setTargets(panels.targets(appButtons));
+        wm.addView(cursor, cursorParams);
+    }
+
+    private void updateTargets() {
+        if (controller != null) controller.snapper.setTargets(panels.targets(tab.targets(appButtons)));
     }
 
     private void gesture(float x1, float y1, float x2, float y2, long durationMs) {

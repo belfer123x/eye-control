@@ -37,12 +37,12 @@ public class PanelView extends View {
     }
 
     /** Lights up the key under the cursor, so it's clear what a blink will press. */
-    public void hover(float x, float y) {
+    public boolean hover(float x, float y) {
         Panel.Key k = panel == null ? null : panel.hit(x, y);
-        if (k != hover) {
-            hover = k;
-            invalidate();
-        }
+        if (k == hover) return false;
+        hover = k;
+        invalidate();
+        return true;
     }
 
     @SuppressLint("ClickableViewAccessibility")
