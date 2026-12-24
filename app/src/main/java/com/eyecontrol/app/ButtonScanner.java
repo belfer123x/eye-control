@@ -107,11 +107,15 @@ class ButtonScanner {
             Budget budget = new Budget();
             for (AccessibilityWindowInfo w : windows) {
                 if (budget.empty()) break;
-                walk(w.getRoot(), w.getLayer(), found, budget);
+                try {
+                    walk(w.getRoot(), w.getLayer(), found, budget);
+                } catch (Exception ignored) {
+                    // this window vanished while we looked: go on with the others
+                }
             }
             if (SystemClock.uptimeMillis() - startMs < FAST_MS) refresh(found);
         } catch (Exception ignored) {
-            // windows can vanish while we look: just use what we found
+            // the screen changed under us: just use what we found
         }
         for (Found f : found) {
             if (!f.gone) filter.addTarget(f.r.left, f.r.top, f.r.right, f.r.bottom, f.layer);

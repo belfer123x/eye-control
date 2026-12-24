@@ -227,10 +227,10 @@ public class TargetFilterTest {
         p.request(1000);
         p.started(1250);
         assertEquals(-1, p.request(1255));
-        assertEquals(600, p.finished(1260));
+        assertEquals(400, p.finished(1260));
         assertEquals("already scheduled", -1, p.request(1300));
-        p.started(1860);
-        assertEquals("only one extra scan", -1, p.finished(1870));
+        p.started(1660);
+        assertEquals("only one extra scan", -1, p.finished(1670));
     }
 
     @Test
@@ -257,7 +257,7 @@ public class TargetFilterTest {
             if (due >= 0 && now >= due) {
                 due = -1;
                 p.started(now);
-                assertTrue("too close", now - last >= 600);
+                assertTrue("too close", now - last >= 400);
                 last = now;
                 end = now + 30;
                 scans++;
@@ -265,7 +265,7 @@ public class TargetFilterTest {
             long d = p.request(now);
             if (d >= 0) due = now + d;
         }
-        assertTrue("scans: " + scans, scans >= 85 && scans <= 100);
+        assertTrue("scans: " + scans, scans >= 125 && scans <= 145);
     }
 
     @Test
@@ -278,6 +278,17 @@ public class TargetFilterTest {
         p.started(1330);
         p.request(1340);
         assertEquals(2000, p.finished(3330));
+    }
+
+    @Test
+    public void stopDuringScanLeavesNothingWaiting() {
+        TargetFilter.Pacer p = new TargetFilter.Pacer();
+        p.request(1000);
+        p.started(1250);
+        p.request(1255);
+        p.finished(1260);
+        p.cancelled(); // control was stopped while the scan ran
+        assertEquals("a new start is not blocked", 250, p.request(5000));
     }
 
     @Test

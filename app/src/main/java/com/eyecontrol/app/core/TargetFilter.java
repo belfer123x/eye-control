@@ -95,7 +95,7 @@ public class TargetFilter {
      */
     public static class Pacer {
         public long settleMs = 250;       // let the screen settle after a change
-        public long minIntervalMs = 600;  // from the end of one scan to the start of the next
+        public long minIntervalMs = 400;  // from the end of one scan to the start of the next
         public long maxIntervalMs = 2000;
         public int restFactor = 8;        // rest at least this many times the length of the last scan
         private boolean waiting, scanning, again;
