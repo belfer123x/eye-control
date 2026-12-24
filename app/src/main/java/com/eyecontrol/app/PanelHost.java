@@ -1,6 +1,7 @@
 package com.eyecontrol.app;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
@@ -24,15 +25,19 @@ public class PanelHost {
 
     private final Context context;
     private final WindowManager wm;
-    /** Called after the window or the keys changed: cursor back on top, magnet targets updated. */
+    /** A new window is above the cursor: put the cursor back on top. */
+    private final Runnable opened;
+    /** The keys changed: update the magnet targets. */
     private final Runnable changed;
     private Content content;
     private Panel panel;
     private PanelView view;
     private WindowManager.LayoutParams params;
     private int screenW, screenH;
+    private long lastUseMs;
 
-    public PanelHost(Context context, WindowManager wm, Runnable changed) {
+    public PanelHost(Context context, WindowManager wm, Runnable opened, Runnable changed) {
+        this.opened = opened;
         this.context = context;
         this.wm = wm;
         this.changed = changed;
@@ -40,6 +45,11 @@ public class PanelHost {
 
     public Content content() {
         return content;
+    }
+
+    /** When it was opened or the cursor last went to another key. */
+    public long lastUseMs() {
+        return lastUseMs;
     }
 
     /** Opens a panel; another one that is open closes first. p = the same overlay params as the cursor. */
@@ -50,9 +60,17 @@ public class PanelHost {
         params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE; // a finger must not fall through
         screenW = w;
         screenH = h;
+        lastUseMs = SystemClock.uptimeMillis();
         view = new PanelView(context, this::click);
-        layout();
-        wm.addView(view, params);
+        try {
+            layout();
+            wm.addView(view, params);
+            opened.run();
+        } catch (RuntimeException e) { // a panel nobody sees must not take clicks
+            Log.w("PanelHost", "open failed", e);
+            close();
+            return;
+        }
         changed.run();
     }
 
@@ -67,7 +85,11 @@ public class PanelHost {
             wm.removeViewImmediate(v);
         } catch (Exception ignored) {
         }
-        c.onClosed();
+        try {
+            c.onClosed();
+        } catch (RuntimeException e) {
+            Log.w("PanelHost", "onClosed failed", e);
+        }
         changed.run();
     }
 
@@ -97,7 +119,7 @@ public class PanelHost {
             refresh();
         }
         view.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
-        view.hover(x, y);
+        if (view.hover(x, y)) lastUseMs = SystemClock.uptimeMillis();
     }
 
     /** true = the panel took this click and nothing may be sent to the app. */
