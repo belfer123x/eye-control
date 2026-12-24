@@ -79,6 +79,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private static final long TAP_FLASH_MS = 250;
     private static final String CALIBRATING = "כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה";
     private static final String PAUSED = "בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך";
+    private static final String NO_FACE = "לא רואה פנים";
+    private static final String NO_CAMERA = "המצלמה לא עונה. מנסה שוב";
 
     private static volatile EyeControlService instance;
     private static StatusListener statusListener;
@@ -299,6 +301,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             tracker.start();
         } catch (RuntimeException | LinkageError e) { // LinkageError: no native library for this phone
             Log.w(TAG, "tracker start failed", e);
+            if (!everSawFrame) {
+                stopControl("המצלמה לא נפתחה: " + e.getMessage());
+                return;
+            }
             trackerFailed(id, String.valueOf(e.getMessage()));
         }
         lastFrameMs = SystemClock.uptimeMillis(); // loading the face model takes a while
@@ -324,13 +330,16 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void syncCameraWithScreen() {
         if (!running) return;
         if (!getSystemService(PowerManager.class).isInteractive()) {
+            if (tracker == null) return;
             stopTracker();
+            main.removeCallbacks(periodicScan);
             hideTarget();
+            keepScreenOn(false);
         } else if (tracker == null) {
             cameraTries = 0;
             lastFaceMs = SystemClock.uptimeMillis();
-            if (controller != null && !controller.isCalibrating()) controller.requestCenter(); // the phone was probably moved
             startTracker();
+            main.post(periodicScan);
         }
     }
 
@@ -347,7 +356,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         cameraTries++;
         if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
         noFaceShown = true;
-        status("המצלמה לא עונה. מנסה שוב");
+        status(stateText());
         stopTracker();
         startTracker();
     }
@@ -365,6 +374,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** What the status line says when nothing special happens. */
     private String stateText() {
         if (!running) return "מוכן";
+        if (noFaceShown) return cameraTries > 0 ? NO_CAMERA : NO_FACE;
         if (controller.isCalibrating()) return CALIBRATING;
         return controller.isPaused() ? PAUSED : "פועל";
     }
@@ -431,7 +441,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        p.gravity = Gravity.TOP | Gravity.START;
+        p.gravity = Gravity.TOP | Gravity.LEFT; // x is screen pixels from the left, also in Hebrew
         if (Build.VERSION.SDK_INT >= 28) {
             p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
@@ -611,7 +621,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (!running || id != session) return false;
         lastFrameMs = SystemClock.uptimeMillis();
         everSawFrame = true;
-        cameraTries = 0;
+        if (cameraTries > 0) { // the camera is back
+            cameraTries = 0;
+            noFaceShown = false;
+            status(stateText());
+        }
         return true;
     }
 
@@ -619,7 +633,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         if (cursor != null) cursor.set(CursorView.State.NO_FACE, 0f);
         if (noFaceShown || SystemClock.uptimeMillis() - lastFaceMs <= NO_FACE_MS) return;
         noFaceShown = true;
-        status("לא רואה פנים");
+        status(stateText());
     }
 
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
