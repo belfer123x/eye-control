@@ -18,6 +18,8 @@ import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -84,6 +86,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private final Controller.Config config = new Controller.Config();
     private Controller controller;
     private FaceTracker tracker;
+    private ToneGenerator tones;
     private WindowManager wm;
     private CursorView cursor, target;
     private WindowManager.LayoutParams cursorParams, targetParams;
@@ -288,6 +291,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         panels.close();
         tab.close();
         hideCursor();
+        releaseTones();
         stopForeground(STOP_FOREGROUND_REMOVE);
         status("נעצר");
     }
@@ -591,6 +595,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         boolean busy = o.centering || o.calibIndex >= 0;
         panels.frame(o.x, o.y, s[0], s[1], busy);
         tab.frame(o.x, o.y, s[0], s[1], busy);
+        if (o.clickReady) beep(ToneGenerator.TONE_PROP_BEEP);
         for (Controller.Action a : o.actions) perform(a, s);
         live();
     }
@@ -605,6 +610,22 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         l.onLive(String.format(Locale.US,
                 "עין ימין %.2f (פתוחה %.2f, עצומה %.2f)\nעין שמאל %.2f (פתוחה %.2f, עצומה %.2f)\nכפתורים על המסך: %d",
                 b[0], lv[0], lv[1], b[1], lv[2], lv[3], controller.snapper.targetCount()));
+    }
+
+    /** Heard with the eyes shut. Media volume; a phone that has no free audio track just stays quiet. */
+    private void beep(int tone) {
+        if (!config.sounds) return;
+        try {
+            if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
+            tones.startTone(tone, 500);
+        } catch (RuntimeException e) {
+            releaseTones();
+        }
+    }
+
+    private void releaseTones() {
+        if (tones != null) tones.release();
+        tones = null;
     }
 
     private void perform(Controller.Action a, int[] screen) {
@@ -631,9 +652,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
             case PAUSED:
                 longPressNext = false;
                 if (panels.content() == menu) panels.close();
+                beep(ToneGenerator.TONE_PROP_BEEP2);
                 status(runningText());
                 break;
             case RESUMED:
+                beep(ToneGenerator.TONE_PROP_ACK);
+                status(runningText());
+                break;
             case CENTERED:
                 status(runningText());
                 break;

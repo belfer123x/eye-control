@@ -140,6 +140,12 @@ public class BlinkDetector {
         return (float) Math.min(1.0, (t - since) / minBlink);
     }
 
+    /** True once the eyes were shut long enough: opening them now is a click. */
+    public boolean clickReady(double t) {
+        return kind == Kind.BOTH && bothShut && !pauseFired
+                && t - since >= minBlink && t - since < pauseHold() && t - lastEvent >= refractory;
+    }
+
     /** For the live readout: {right open, right closed, left open, left closed} learned levels. */
     public float[] levels() {
         return new float[] {right.open, right.closed, left.open, left.closed};
