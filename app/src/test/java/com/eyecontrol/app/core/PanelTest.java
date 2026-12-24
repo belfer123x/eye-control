@@ -47,4 +47,35 @@ public class PanelTest {
         assertFalse(keyboard.contains(under));
         assertEquals("under a modal panel only its keys", 4, Panel.targets(panel(true), app).size());
     }
+
+    @Test
+    public void menuKeysAreBigAndOnScreenOnEveryScreen() {
+        int[][] screens = {{320, 480}, {360, 640}, {360, 780}, {411, 891}, {640, 320}, {780, 360}, {800, 1280}};
+        for (int[] s : screens) {
+            for (float d : new float[] {1f, 2.75f}) {
+                int w = Math.round(s[0] * d), h = Math.round(s[1] * d);
+                String name = s[0] + "x" + s[1];
+                Panel p = MenuLayout.menu(w, h, d);
+                assertTrue(p.modal);
+                assertEquals(MenuLayout.ITEMS.length, p.keys.size());
+                for (Panel.Key k : p.keys) {
+                    float[] r = k.rect;
+                    assertTrue(name, r[0] >= 0 && r[1] >= 0 && r[2] <= w && r[3] <= h);
+                    assertTrue(name + " " + k.id, r[2] - r[0] >= 64 * d && r[3] - r[1] >= 64 * d);
+                }
+                Panel tab = MenuLayout.tab(w, h, d);
+                assertTrue("reached with the cursor at the edge", tab.hit(0, h * 0.3f) != null);
+                assertTrue(tab.bounds[1] >= 0 && tab.bounds[3] <= h);
+                Panel.Key again = p.hit(20 * d, h * 0.3f);
+                assertTrue(name + ": a second click where the tab was", again == null || again.id.equals("close"));
+            }
+        }
+    }
+
+    @Test
+    public void menuClosesByItself() {
+        assertFalse(MenuLayout.expired(10000, 9000, 9900));
+        assertTrue("nobody uses it", MenuLayout.expired(40000, 9000, 39900));
+        assertTrue("face gone", MenuLayout.expired(20000, 19000, 14000));
+    }
 }
