@@ -416,6 +416,14 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         main.post(() -> status("שגיאה: " + message));
     }
 
+    @Override
+    public void onFatal(String message) {
+        main.post(() -> {
+            stopControl(); // don't leave a dead cursor and a "running" notification
+            status("שגיאה: " + message);
+        });
+    }
+
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
         lastFaceMs = SystemClock.uptimeMillis();

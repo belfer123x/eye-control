@@ -49,6 +49,9 @@ public class FaceTracker {
         void onNoFace(long timeMs);
 
         void onError(String message);
+
+        /** Tracking can't work at all (no camera or no model). */
+        void onFatal(String message);
     }
 
     private final Context context;
@@ -95,7 +98,7 @@ public class FaceTracker {
                     .build();
             landmarker = FaceLandmarker.createFromOptions(context, options);
         } catch (Exception e) {
-            listener.onError("Could not load the face model: " + e.getMessage());
+            listener.onFatal("Could not load the face model: " + e.getMessage());
             return;
         }
 
@@ -117,7 +120,7 @@ public class FaceTracker {
                 provider.unbindAll();
                 provider.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis);
             } catch (Exception e) {
-                listener.onError("Camera: " + e.getMessage());
+                listener.onFatal("Camera: " + e.getMessage());
             }
         }, ContextCompat.getMainExecutor(context));
     }
