@@ -88,6 +88,7 @@ public class FaceTracker {
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(context);
         future.addListener(() -> {
+            if (executor == null) return; // stopped before the camera was ready
             try {
                 provider = future.get();
                 ImageAnalysis analysis = new ImageAnalysis.Builder()
