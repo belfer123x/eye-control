@@ -1,6 +1,7 @@
 package com.eyecontrol.app.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -239,7 +240,7 @@ public class Controller {
         if (!config.dwellClicks) dwell.disarm(); // switched on later: move first
         lastBlinkScores = bs;
 
-        // 1. Centering: average a few frames of the neutral pose (eyes open, head still).
+        // 1. Centering: the median of a few frames of the neutral pose (eyes open, head still).
         if (centering) {
             blink.update(t, bs[0], bs[1]); // only to skip blinks, no clicks here
             if (Double.isNaN(centerStart)) centerStart = t;
@@ -249,12 +250,10 @@ public class Controller {
             }
             int n = Math.min(centerCount, CENTER_FRAMES);
             if (late || (n == CENTER_FRAMES && centerSpread(0) <= CENTER_STILL && centerSpread(1) <= CENTER_STILL)) {
-                float[] sum = new float[4];
-                for (int i = 0; i < n; i++) for (int k = 0; k < 4; k++) sum[k] += centerFrames[i][k];
-                yaw0 = sum[0] / n;
-                pitch0 = sum[1] / n;
-                gx0 = sum[2] / n;
-                gy0 = sum[3] / n;
+                yaw0 = centerMedian(0, n);
+                pitch0 = centerMedian(1, n);
+                gx0 = centerMedian(2, n);
+                gy0 = centerMedian(3, n);
                 centering = false;
                 resetFilters();
                 restartGestures();
@@ -357,6 +356,14 @@ public class Controller {
             hi = Math.max(hi, f[k]);
         }
         return hi - lo;
+    }
+
+    /** Middle value over the centering frames: the end of a head turn doesn't shift the center. */
+    private float centerMedian(int k, int n) {
+        float[] v = new float[n];
+        for (int i = 0; i < n; i++) v[i] = centerFrames[i][k];
+        Arrays.sort(v);
+        return (v[(n - 1) / 2] + v[n / 2]) / 2f;
     }
 
     private Output finish(Output o) {
