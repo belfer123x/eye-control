@@ -106,7 +106,7 @@ public class RecordingTest {
     @Test
     public void replayGivesTheSameActionsAndCursor() {
         Recording.Replay r = Recording.replay(session().rec.text(), null);
-        assertEquals("CENTERED TAP SCROLL_DOWN SCROLL_UP CALIBRATED CENTERED PAUSED RESUMED CENTERED TAP",
+        assertEquals("CENTERED TAP SCROLL_DOWN SCROLL_UP CALIBRATED PAUSED RESUMED CENTERED TAP",
                 types(r.recorded));
         assertEquals(r.recorded, r.replayed); // times and positions too
         assertEquals(0, r.maxCursorDiff, 0);

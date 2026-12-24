@@ -23,8 +23,11 @@ import java.util.function.Consumer;
  * apps only the blink, mouth and eyebrow scores and the time and kind of each
  * action are kept. The places of buttons are never kept.
  *
- * What a replay can promise: same actions at the same times. Positions are
- * exact only in our own screens, from the start of the log, without the magnet.
+ * What a replay can promise: the same blinks and face gestures at the same
+ * times. Positions are exact only in our own screens, from the start of the
+ * log, without the magnet. Not while another app is in front: there the head
+ * stands still in the replay, so dwell taps are missing, and a center taken
+ * there is unknown (centerUnknown).
  *
  * One line per thing, the first letter says what it is:
  *   c time name=value ...                    settings, when they change
@@ -140,6 +143,8 @@ public class Recording {
         public int dropped;
         /** Largest distance between the recorded cursor and the replayed one, pixels. */
         public double maxCursorDiff;
+        /** The cursor was centered while another app was in front: don't compare positions. */
+        public boolean centerUnknown;
         private final float[] x = new float[Face.NUM_LANDMARKS], y = new float[Face.NUM_LANDMARKS];
     }
 
@@ -224,6 +229,7 @@ public class Recording {
         double t = Double.parseDouble(p[1]);
         Controller.Output o = c.update(t, r.x, r.y, blend, Integer.parseInt(p[2]), Integer.parseInt(p[3]));
         r.frames++;
+        if (p[i + 4].equals("null") && p[i + 6].equals("centering")) r.centerUnknown = true;
         if (!p[i + 4].equals("null")) {
             r.maxCursorDiff = Math.max(r.maxCursorDiff,
                     Math.hypot(o.x - Float.parseFloat(p[i + 4]), o.y - Float.parseFloat(p[i + 5])));
