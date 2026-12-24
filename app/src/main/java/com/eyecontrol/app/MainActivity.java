@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
         col.addView(check("לחיצה כשהסמן עומד במקום שנייה (Dwell)", "dwell", false));
         col.addView(check("פה פתוח = גלילה למטה, הרמת גבות = גלילה למעלה", "face_scroll", true));
         col.addView(check("גם העיניים מזיזות את הסמן (ניסיוני)", "use_eyes", false));
+        col.addView(check("צליל קצר כשאפשר לפקוח עיניים, וגם בהשהיה ובהמשך", "sounds", true));
 
         col.addView(header("איך משתמשים"));
         col.addView(text(
