@@ -567,9 +567,12 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         // A wink (long press) on the menu counts as a tap on it, so it never reaches the app below.
         boolean wink = a.type == Controller.ActionType.LONG_PRESS && menu.covers(a.x, a.y);
         if (!tap && !wink) return false;
+        double now = SystemClock.uptimeMillis() / 1000.0;
+        // The screen may have turned, or an armed mode run out, since the last menuTick: redraw here too.
+        boolean moved = menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
+        if (menu.tick(now) || moved) placeMenu(s);
         boolean wasOpen = menu.isOpen();
-        menu.setScreen(s[0], s[1], getResources().getDisplayMetrics().density);
-        ActionMenu.Result r = menu.tap(SystemClock.uptimeMillis() / 1000.0, a.x, a.y);
+        ActionMenu.Result r = menu.tap(now, a.x, a.y);
         if (r.kind == ActionMenu.Kind.TAP) return false; // a normal tap: perform() sends it
         placeMenu(s);
         if (menu.isOpen() != wasOpen) {
