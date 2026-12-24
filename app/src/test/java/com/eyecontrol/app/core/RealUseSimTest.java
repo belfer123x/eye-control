@@ -290,14 +290,14 @@ public class RealUseSimTest {
 
     @Test
     public void deliberateBlinks() {
-        for (double lids : new double[] {0.08, 0.25, 0.40}) for (double b : new double[] {0.3, 0.4, 0.5}) {
+        for (double lids : new double[] {0.08, 0.25, 0.40}) for (double b : new double[] {0.3, 0.35, 0.4, 0.5}) {
             int[] sum = new int[3];
             missed.setLength(0);
             for (long seed = 1; seed <= 4; seed++) {
                 int[] r = deliberate(seed, cfg(0.5, b, 16), 50, lids);
                 for (int i = 0; i < 3; i++) sum[i] += r[i];
             }
-            System.out.printf("deliberate lids=%.2f blinkSeconds=%.1f: one=%d none=%d more=%d of 200%n", lids, b, sum[0], sum[1], sum[2]);
+            System.out.printf("deliberate lids=%.2f blinkSeconds=%.2f: one=%d none=%d more=%d of 200%n", lids, b, sum[0], sum[1], sum[2]);
             if (sum[1] > 0) System.out.println("  missed seed:index" + missed);
             if (lids < 0.3 && b < 0.45) assertTrue("worked: " + sum[0], sum[0] >= 180);
         }
