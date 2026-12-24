@@ -82,6 +82,9 @@ public class MainActivity extends Activity {
         col.addView(check("פה פתוח = גלילה למטה, הרמת גבות = גלילה למעלה", "face_scroll", true));
         col.addView(check("גם העיניים מזיזות את הסמן (ניסיוני)", "use_eyes", false));
 
+        col.addView(header("יומן בדיקה"));
+        col.addView(new DiagnosticsView(this));
+
         col.addView(header("איך משתמשים"));
         col.addView(text(
                 "• להזיז את הראש קצת: הסמן הולך לאותו כיוון. ליד קצה המסך הוא נצמד לקצה.\n"
