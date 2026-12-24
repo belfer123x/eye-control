@@ -18,6 +18,15 @@ public class Calibrator {
         {0.5f, 0.5f}, {0.08f, 0.5f}, {0.92f, 0.5f}, {0.5f, 0.08f}, {0.5f, 0.92f},
     };
     public static final double SETTLE = 1.3, COLLECT = 0.9;
+    /** No frames for this long = the face was lost: the dot starts over. */
+    public static final double GAP = 0.4;
+    /** With too few good frames a dot stays up to this much longer. */
+    public static final double EXTRA = 3.0;
+    /** A dot that keeps losing the face gives up after this many restarts, so it can't go on forever. */
+    static final int MAX_RESTARTS = 5;
+    private static final int WANTED = 10, NEEDED = 5; // frames per dot
+    /** Outside this range the cursor is too jumpy or the edges are out of reach. */
+    public static final float MIN_GAIN = 1f, MAX_GAIN = 15f;
 
     /** Result: gains for left, right, up, down. */
     public static class Gains {
@@ -37,16 +46,16 @@ public class Calibrator {
     }
 
     private int index = -1;
-    private double start;
-    private final float[] sumYaw = new float[TARGETS.length], sumPitch = new float[TARGETS.length];
+    private double start, last;
+    private int restarts;
+    private final float[][] yaws = new float[TARGETS.length][300], pitches = new float[TARGETS.length][300];
     private final int[] count = new int[TARGETS.length];
     private boolean failed;
 
     public void begin(double t) {
         index = 0;
-        start = t;
-        java.util.Arrays.fill(sumYaw, 0);
-        java.util.Arrays.fill(sumPitch, 0);
+        start = last = t;
+        restarts = 0;
         java.util.Arrays.fill(count, 0);
         failed = false;
     }
@@ -66,40 +75,71 @@ public class Calibrator {
 
     /** 0..1 while waiting, then 1 while recording (for drawing the dot). */
     public float settleProgress(double t) {
-        return (float) Math.min(1.0, (t - start) / SETTLE);
+        return (float) Math.max(0.0, Math.min(1.0, (t - start) / SETTLE));
     }
 
     /** Feed one frame. usable = false while blinking (head features are fine, but stay safe). */
     public void update(double t, float yaw, float pitch, boolean usable) {
-        if (!isRunning()) return;
-        double el = t - start;
-        if (el >= SETTLE && usable) {
-            sumYaw[index] += yaw;
-            sumPitch[index] += pitch;
-            count[index]++;
-        }
-        if (el >= SETTLE + COLLECT) {
-            index++;
+        if (!isRunning() || Double.isNaN(t)) return;
+        if (Math.abs(t - last) > GAP) {
+            if (restarts++ >= MAX_RESTARTS) {
+                giveUp();
+                return;
+            }
             start = t;
+            count[index] = 0;
         }
+        last = t;
+        double el = t - start;
+        boolean real = !Float.isNaN(yaw + pitch) && !Float.isInfinite(yaw + pitch);
+        if (el >= SETTLE && usable && real && count[index] < yaws[index].length) {
+            yaws[index][count[index]] = yaw;
+            pitches[index][count[index]++] = pitch;
+        }
+        if (el < SETTLE + COLLECT) return;
+        if (count[index] < WANTED && el < SETTLE + COLLECT + EXTRA) return; // wait for more
+        if (count[index] < NEEDED) {
+            giveUp();
+            return;
+        }
+        index++;
+        start = t;
+        restarts = 0;
+    }
+
+    /** Finish now without a result: the other dots can't save it. */
+    private void giveUp() {
+        failed = true;
+        index = TARGETS.length;
+    }
+
+    /** The middle value: a glance away during a dot doesn't change it. */
+    private static float median(float[] v, int n) {
+        float[] s = java.util.Arrays.copyOf(v, n);
+        java.util.Arrays.sort(s);
+        return n % 2 == 1 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2f;
+    }
+
+    private static float gain(float screen, float head) {
+        return Math.max(MIN_GAIN, Math.min(MAX_GAIN, screen / head));
     }
 
     /** The learned gains, or null if a dot got no data or the head barely moved. */
     public Gains result() {
-        if (!isDone()) return null;
+        if (!isDone() || failed) return null;
         float[] y = new float[TARGETS.length], p = new float[TARGETS.length];
         for (int i = 0; i < TARGETS.length; i++) {
-            if (count[i] < 5) return null;
-            y[i] = sumYaw[i] / count[i];
-            p[i] = sumPitch[i] / count[i];
+            if (count[i] < NEEDED) return null;
+            y[i] = median(yaws[i], count[i]);
+            p[i] = median(pitches[i], count[i]);
         }
         float dl = y[0] - y[1], dr = y[2] - y[0], du = p[0] - p[3], dd = p[4] - p[0];
         final float MIN = 0.012f; // ~2 degrees: less means the head didn't really turn
         if (dl < MIN || dr < MIN || du < MIN || dd < MIN) return null;
         return new Gains(
-                (TARGETS[0][0] - TARGETS[1][0]) / dl,
-                (TARGETS[2][0] - TARGETS[0][0]) / dr,
-                (TARGETS[0][1] - TARGETS[3][1]) / du,
-                (TARGETS[4][1] - TARGETS[0][1]) / dd);
+                gain(TARGETS[0][0] - TARGETS[1][0], dl),
+                gain(TARGETS[2][0] - TARGETS[0][0], dr),
+                gain(TARGETS[0][1] - TARGETS[3][1], du),
+                gain(TARGETS[4][1] - TARGETS[0][1], dd));
     }
 }
