@@ -16,15 +16,19 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -35,6 +39,10 @@ import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.Controller;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -49,11 +57,16 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     public interface StatusListener {
         void onStatus(String text, boolean running);
+
+        /** A few times a second while running: numbers for tuning. */
+        void onLive(String text);
     }
 
     private static final String CHANNEL = "eye_control";
     private static final int NOTIFICATION_ID = 1;
     private static final String ACTION_STOP = "com.eyecontrol.app.STOP";
+    private static final String ACTION_CENTER = "com.eyecontrol.app.CENTER";
+    private static final int MAX_NODES = 600;
 
     private static volatile EyeControlService instance;
     private static StatusListener statusListener;
@@ -64,16 +77,31 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private Controller controller;
     private FaceTracker tracker;
     private WindowManager wm;
-    private CursorView cursor;
-    private WindowManager.LayoutParams cursorParams;
-    private int cursorSize;
+    private CursorView cursor, target;
+    private WindowManager.LayoutParams cursorParams, targetParams;
+    private int cursorSize, targetSize;
     private boolean running;
-    private long lastFaceMs;
+    private long lastFaceMs, lastLiveMs;
 
-    private final BroadcastReceiver stopReceiver = new BroadcastReceiver() {
+    // finding buttons for the magnet, on a background thread
+    private HandlerThread scanThread;
+    private Handler scanHandler;
+    private volatile boolean scanQueued;
+
+    private final BroadcastReceiver notificationReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            stopControl();
+            if (ACTION_STOP.equals(i.getAction())) stopControl();
+            else if (ACTION_CENTER.equals(i.getAction())) recenter();
+        }
+    };
+
+    private final Runnable periodicScan = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            requestScan();
+            main.postDelayed(this, 1000); // some apps change without telling us
         }
     };
 
@@ -105,14 +133,19 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        ContextCompat.registerReceiver(this, stopReceiver, new IntentFilter(ACTION_STOP),
-                ContextCompat.RECEIVER_NOT_EXPORTED);
+        IntentFilter f = new IntentFilter(ACTION_STOP);
+        f.addAction(ACTION_CENTER);
+        ContextCompat.registerReceiver(this, notificationReceiver, f, ContextCompat.RECEIVER_NOT_EXPORTED);
+        scanThread = new HandlerThread("button-scan");
+        scanThread.start();
+        scanHandler = new Handler(scanThread.getLooper());
         status("מוכן");
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Not needed: we only draw a cursor and perform gestures.
+        // The screen changed: look for buttons again (for the magnet).
+        if (running) requestScan();
     }
 
     @Override
@@ -123,9 +156,10 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     public void onDestroy() {
         stopControl();
         try {
-            unregisterReceiver(stopReceiver);
+            unregisterReceiver(notificationReceiver);
         } catch (Exception ignored) {
         }
+        if (scanThread != null) scanThread.quitSafely();
         instance = null;
         lifecycle.setCurrentState(Lifecycle.State.DESTROYED);
         super.onDestroy();
@@ -155,12 +189,15 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         tracker.start();
         running = true;
         lastFaceMs = SystemClock.uptimeMillis();
-        status("פועל: הסתכלו ישר על מרכז המסך");
+        main.post(periodicScan);
+        status(Prefs.hasGains(this) ? "פועל: הסתכלו ישר על מרכז המסך"
+                : "פועל. מומלץ ללחוץ \"כיול\" פעם אחת");
     }
 
     public void stopControl() {
         if (!running) return;
         running = false;
+        main.removeCallbacks(periodicScan);
         if (tracker != null) tracker.stop();
         tracker = null;
         lifecycle.setCurrentState(Lifecycle.State.CREATED);
@@ -171,11 +208,28 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
 
     /** Settings changed on the screen: apply them now. */
     public void reloadSettings() {
+        Controller.Config before = new Controller.Config();
+        before.gains = config.gains;
         Prefs.load(this, config);
+        if (config.gains == null) config.gains = before.gains;
+        if (running) requestScan();
     }
 
     public void recenter() {
-        if (controller != null) controller.requestCenter();
+        if (controller != null) {
+            controller.requestCenter();
+            status("מתמרכז: הסתכלו ישר על מרכז המסך");
+        }
+    }
+
+    /** 5-dot calibration of the head range. */
+    public void calibrate() {
+        if (!running || controller == null) {
+            status("צריך ללחוץ התחלה קודם");
+            return;
+        }
+        controller.startCalibration(SystemClock.uptimeMillis() / 1000.0);
+        status("כיול: לכוון את האף לכל נקודה אדומה עד שהיא נהיית ירוקה");
     }
 
     private void startAsForeground() {
@@ -186,12 +240,15 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getBroadcast(this, 1,
                 new Intent(ACTION_STOP).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent center = PendingIntent.getBroadcast(this, 2,
+                new Intent(ACTION_CENTER).setPackage(getPackageName()), PendingIntent.FLAG_IMMUTABLE);
         Notification n = new NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setContentTitle("שליטה עם העיניים פועלת")
                 .setContentText("המצלמה הקדמית עוקבת אחרי הפנים")
                 .setOngoing(true)
                 .setContentIntent(open)
+                .addAction(0, "מרכוז", center)
                 .addAction(0, "עצירה", stop)
                 .build();
         if (Build.VERSION.SDK_INT >= 30) {
@@ -201,31 +258,38 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
     }
 
-    // ------------------------------------------------------------ cursor overlay
+    // ------------------------------------------------------------ overlays
 
-    private void showCursor() {
-        if (cursor != null) return;
-        cursorSize = Math.round(36 * getResources().getDisplayMetrics().density);
-        cursor = new CursorView(this);
-        cursorParams = new WindowManager.LayoutParams(cursorSize, cursorSize,
+    private WindowManager.LayoutParams overlayParams(int size) {
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(size, size,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        cursorParams.gravity = Gravity.TOP | Gravity.START;
+        p.gravity = Gravity.TOP | Gravity.START;
         if (Build.VERSION.SDK_INT >= 28) {
-            cursorParams.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
-        if (Build.VERSION.SDK_INT >= 30) cursorParams.setFitInsetsTypes(0);
+        if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
+        return p;
+    }
+
+    private void showCursor() {
+        if (cursor != null) return;
+        float d = getResources().getDisplayMetrics().density;
+        cursorSize = Math.round(36 * d);
+        targetSize = Math.round(56 * d);
+        cursor = new CursorView(this);
+        cursorParams = overlayParams(cursorSize);
         int[] s = screenSize();
-        moveCursor(s[0] / 2f, s[1] / 2f);
+        place(cursorParams, cursorSize, s[0] / 2f, s[1] / 2f);
         wm.addView(cursor, cursorParams);
     }
 
     private void hideCursor() {
+        hideTarget();
         if (cursor != null) {
             try {
                 wm.removeView(cursor);
@@ -235,9 +299,35 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         cursor = null;
     }
 
+    private void showTarget(float x, float y, float progress) {
+        if (target == null) {
+            target = new CursorView(this);
+            targetParams = overlayParams(targetSize);
+            place(targetParams, targetSize, x, y);
+            wm.addView(target, targetParams);
+        }
+        place(targetParams, targetSize, x, y);
+        if (target.isAttachedToWindow()) wm.updateViewLayout(target, targetParams);
+        target.set(CursorView.State.TARGET, progress);
+    }
+
+    private void hideTarget() {
+        if (target != null) {
+            try {
+                wm.removeView(target);
+            } catch (Exception ignored) {
+            }
+        }
+        target = null;
+    }
+
+    private static void place(WindowManager.LayoutParams p, int size, float x, float y) {
+        p.x = Math.round(x - size / 2f);
+        p.y = Math.round(y - size / 2f);
+    }
+
     private void moveCursor(float x, float y) {
-        cursorParams.x = Math.round(x - cursorSize / 2f);
-        cursorParams.y = Math.round(y - cursorSize / 2f);
+        place(cursorParams, cursorSize, x, y);
         if (cursor != null && cursor.isAttachedToWindow()) wm.updateViewLayout(cursor, cursorParams);
     }
 
@@ -248,6 +338,58 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         Point p = new Point();
         d.getRealSize(p);
         return new int[] {p.x, p.y};
+    }
+
+    // ------------------------------------------------------------ buttons for the magnet
+
+    private void requestScan() {
+        if (scanHandler == null || scanQueued || !config.snap) return;
+        scanQueued = true;
+        scanHandler.postDelayed(() -> {
+            scanQueued = false;
+            List<float[]> rects = findButtons();
+            main.post(() -> {
+                if (controller != null) controller.snapper.setTargets(rects);
+            });
+        }, 250);
+    }
+
+    /** Clickable things on screen, as {left, top, right, bottom} in screen pixels. */
+    @SuppressWarnings("deprecation")
+    private List<float[]> findButtons() {
+        List<float[]> out = new ArrayList<>();
+        int[] s = screenSize();
+        float maxArea = 0.35f * s[0] * s[1];
+        Rect r = new Rect();
+        try {
+            for (AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null) continue;
+                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                queue.add(root);
+                int seen = 0;
+                while (!queue.isEmpty() && seen++ < MAX_NODES) {
+                    AccessibilityNodeInfo n = queue.poll();
+                    if (n == null) continue;
+                    if (n.isVisibleToUser()
+                            && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable())) {
+                        n.getBoundsInScreen(r);
+                        float area = (float) r.width() * r.height();
+                        if (r.width() > 4 && r.height() > 4 && area < maxArea) {
+                            out.add(new float[] {r.left, r.top, r.right, r.bottom});
+                        }
+                    }
+                    for (int i = 0; i < n.getChildCount(); i++) {
+                        AccessibilityNodeInfo c = n.getChild(i);
+                        if (c != null) queue.add(c);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // windows can vanish while we look: just use what we found
+        }
+        return out;
     }
 
     // ------------------------------------------------------------ camera results
@@ -280,7 +422,22 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         CursorView.State st = o.centering ? CursorView.State.CENTERING
                 : o.paused ? CursorView.State.PAUSED : CursorView.State.ACTIVE;
         cursor.set(st, o.progress);
+        if (o.calibIndex >= 0) showTarget(o.calibX, o.calibY, o.calibProgress);
+        else hideTarget();
         for (Controller.Action a : o.actions) perform(a, s);
+        live();
+    }
+
+    private void live() {
+        StatusListener l = statusListener;
+        long now = SystemClock.uptimeMillis();
+        if (l == null || now - lastLiveMs < 250) return;
+        lastLiveMs = now;
+        float[] b = controller.lastBlinkScores();
+        float[] lv = controller.blink.levels();
+        l.onLive(String.format(Locale.US,
+                "עין ימין %.2f (פתוחה %.2f, עצומה %.2f)\nעין שמאל %.2f (פתוחה %.2f, עצומה %.2f)\nכפתורים על המסך: %d",
+                b[0], lv[0], lv[1], b[1], lv[2], lv[3], controller.snapper.targetCount()));
     }
 
     private void perform(Controller.Action a, int[] screen) {
@@ -298,7 +455,14 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 gesture(screen[0] / 2f, screen[1] * 0.35f, screen[0] / 2f, screen[1] * 0.70f, 350);
                 break;
             case PAUSED:
-                status("בהשהיה: עצמו עיניים שוב 1.5 שניות כדי להמשיך");
+                status("בהשהיה: לעצום עיניים שוב לכמה שניות כדי להמשיך");
+                break;
+            case CALIBRATED:
+                Prefs.saveGains(this, config.gains);
+                status("הכיול נשמר. עכשיו הסתכלו ישר על מרכז המסך");
+                break;
+            case CALIBRATION_FAILED:
+                status("הכיול לא הצליח: צריך להזיז את הראש לכל נקודה. אפשר לנסות שוב");
                 break;
             case RESUMED:
             case CENTERED:

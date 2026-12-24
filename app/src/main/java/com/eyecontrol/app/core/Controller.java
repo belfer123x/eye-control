@@ -11,26 +11,44 @@ import java.util.Map;
  *
  * Pointing: the head (nose direction) moves the cursor. The first frames after
  * start (or after requestCenter) are the "neutral" pose = screen center.
- * Optionally the eyes (iris position) add to it.
+ * A 5-dot calibration (startCalibration) learns how far this user turns their
+ * head each way. Optionally the eyes (iris position) add to it, and a magnet
+ * (Snapper) pulls the cursor onto nearby buttons.
  */
 public class Controller {
 
     public static class Config {
         /** Multiplies how far the cursor moves per degree of head turn. */
         public float sensitivity = 1.0f;
+        /** 0 = raw and fast .. 1 = very smooth and slower. */
+        public float smoothing = 0.5f;
+        /** How long both eyes must stay closed for a tap, seconds. */
+        public double blinkSeconds = 0.40;
         /** Let iris movement add to the head pointing (experimental, noisy with a phone camera). */
         public boolean useEyes = false;
         public boolean blinkClicks = true;
+        /** Wink one eye = long press. Off by default: winks cause most false clicks. */
+        public boolean winkLongPress = false;
         public boolean dwellClicks = false;
         public double dwellSeconds = 1.2;
         public float dwellRadiusPx = 60f;
         /** Open mouth = scroll down, raise eyebrows = scroll up. */
         public boolean faceScroll = true;
-        public float deadZonePx = 10f;
-        public double smoothMinCutoff = 1.0, smoothBeta = 0.004;
+        public float deadZonePx = 16f;
+        /** Magnet toward nearby buttons. */
+        public boolean snap = true;
+        public float snapStrength = 0.6f;
+        public float snapRadiusPx = 120f;
+        /** From calibration; null = defaults. */
+        public Calibrator.Gains gains = null;
+
+        /** One Euro minimum cutoff (Hz) for the smoothing slider. */
+        public double minCutoff() {
+            return 3.0 * Math.pow(0.05, Math.max(0, Math.min(1, smoothing)));
+        }
     }
 
-    public enum ActionType { TAP, LONG_PRESS, SCROLL_DOWN, SCROLL_UP, PAUSED, RESUMED, CENTERED }
+    public enum ActionType { TAP, LONG_PRESS, SCROLL_DOWN, SCROLL_UP, PAUSED, RESUMED, CENTERED, CALIBRATED, CALIBRATION_FAILED }
 
     public static class Action {
         public final ActionType type;
@@ -53,27 +71,37 @@ public class Controller {
         public boolean hasFace, paused, centering;
         /** 0..1 for the ring on the cursor (held blink or dwell). */
         public float progress;
+        /** Calibration dot to show (screen px), or calibIndex = -1. */
+        public int calibIndex = -1;
+        public float calibX, calibY, calibProgress;
         public final List<Action> actions = new ArrayList<>();
     }
 
-    // Screen fraction moved per unit of the Face.head() / Face.gaze() features.
-    // About 10 degrees of head turn reaches the screen edge at sensitivity 1.
+    // Default gains (screen fraction per unit of Face.head()) before calibration.
     static final float HEAD_GAIN_X = 5.5f, HEAD_GAIN_Y = 7.0f;
     static final float EYE_GAIN_X = 6.0f, EYE_GAIN_Y = 8.0f;
+    /** Map slightly past the screen so edges and corners are reached before the head's limit. */
+    static final float REACH = 1.15f;
     static final int CENTER_FRAMES = 10;
 
     public final Config config;
-    private final BlinkDetector blink = new BlinkDetector();
+    public final BlinkDetector blink = new BlinkDetector();
+    public final Snapper snapper = new Snapper();
     private final HoldGesture mouth = new HoldGesture(0.45f, 0.25f, 0.35, 0.9);
     private final HoldGesture brows = new HoldGesture(0.60f, 0.35f, 0.35, 0.9);
+    private final Calibrator calibrator = new Calibrator();
     private DwellClicker dwell;
     private OneEuroFilter fx, fy;
+    private Stabilizer stabilizer;
+    private double appliedSmoothing = -1;
 
     private boolean paused;
     private int centerLeft = CENTER_FRAMES;
     private float[] sum = new float[4];
     private float yaw0, pitch0, gx0, gy0;
-    private float curX = -1, curY = -1;
+    private float curX = -1, curY = -1;   // smoothed, before the magnet
+    private float outX = -1, outY = -1;   // what is shown and where taps go
+    private float[] lastBlinkScores = {0, 0};
 
     public Controller(Config config) {
         this.config = config;
@@ -81,8 +109,10 @@ public class Controller {
     }
 
     private void resetFilters() {
-        fx = new OneEuroFilter(config.smoothMinCutoff, config.smoothBeta);
-        fy = new OneEuroFilter(config.smoothMinCutoff, config.smoothBeta);
+        appliedSmoothing = config.smoothing;
+        fx = new OneEuroFilter(config.minCutoff(), 0.01);
+        fy = new OneEuroFilter(config.minCutoff(), 0.01);
+        stabilizer = new Stabilizer(config.deadZonePx);
         dwell = new DwellClicker(config.dwellSeconds, config.dwellRadiusPx);
     }
 
@@ -90,6 +120,15 @@ public class Controller {
     public void requestCenter() {
         centerLeft = CENTER_FRAMES;
         sum = new float[4];
+    }
+
+    /** Start the 5-dot calibration (needs a face). */
+    public void startCalibration(double t) {
+        calibrator.begin(t);
+    }
+
+    public boolean isCalibrating() {
+        return calibrator.isRunning();
     }
 
     public boolean isPaused() {
@@ -100,13 +139,17 @@ public class Controller {
         paused = p;
     }
 
+    public float[] lastBlinkScores() {
+        return lastBlinkScores;
+    }
+
     /** Call when the camera sees no face this frame. */
     public Output noFace(int screenW, int screenH) {
         Output o = new Output();
         o.hasFace = false;
         o.paused = paused;
-        o.x = curX < 0 ? screenW / 2f : curX;
-        o.y = curY < 0 ? screenH / 2f : curY;
+        o.x = outX < 0 ? screenW / 2f : outX;
+        o.y = outY < 0 ? screenH / 2f : outY;
         return o;
     }
 
@@ -120,11 +163,20 @@ public class Controller {
         Output o = new Output();
         o.hasFace = true;
         if (curX < 0) {
-            curX = screenW / 2f;
-            curY = screenH / 2f;
+            curX = outX = screenW / 2f;
+            curY = outY = screenH / 2f;
         }
+        if (appliedSmoothing != config.smoothing) resetFilters();
+        blink.minBlink = config.blinkSeconds;
+        blink.winks = config.winkLongPress;
+        stabilizer.deadZonePx = config.deadZonePx;
+        snapper.strength = config.snap ? config.snapStrength : 0f;
+        snapper.radiusPx = config.snapRadiusPx;
+
         float[] head = Face.head(x, y);
         float[] gaze = Face.gaze(x, y);
+        float[] bs = Face.blinkScores(x, y, blend);
+        lastBlinkScores = bs;
 
         // 1. Centering: average a few frames of the neutral pose.
         if (centerLeft > 0) {
@@ -138,67 +190,103 @@ public class Controller {
                 gx0 = sum[2] / CENTER_FRAMES;
                 gy0 = sum[3] / CENTER_FRAMES;
                 resetFilters();
-                curX = screenW / 2f;
-                curY = screenH / 2f;
+                curX = outX = screenW / 2f;
+                curY = outY = screenH / 2f;
                 o.actions.add(new Action(ActionType.CENTERED, curX, curY));
             }
             o.centering = centerLeft > 0;
-            o.x = curX;
-            o.y = curY;
-            o.paused = paused;
-            return o;
+            return finish(o);
         }
 
-        // 2. Blinks -> click / long press / pause.
-        float[] bs = Face.blinkScores(x, y, blend);
+        // 2. Calibration: show dots, record head angles, no clicks.
+        if (calibrator.isRunning()) {
+            blink.update(t, bs[0], bs[1]); // keep learning the eyes
+            calibrator.update(t, head[0], head[1], !blink.frozen(t));
+            if (calibrator.isRunning()) {
+                int i = calibrator.target();
+                o.calibIndex = i;
+                o.calibX = Calibrator.TARGETS[i][0] * screenW;
+                o.calibY = Calibrator.TARGETS[i][1] * screenH;
+                o.calibProgress = calibrator.settleProgress(t);
+            } else {
+                Calibrator.Gains g = calibrator.result();
+                if (g != null) {
+                    config.gains = g;
+                    o.actions.add(new Action(ActionType.CALIBRATED, curX, curY));
+                } else {
+                    o.actions.add(new Action(ActionType.CALIBRATION_FAILED, curX, curY));
+                }
+                requestCenter(); // dots done: look at the middle again
+            }
+            return finish(o);
+        }
+
+        // 3. Blinks -> click / long press / pause. Taps go where the cursor is shown.
         for (BlinkDetector.Event e : blink.update(t, bs[0], bs[1])) {
             if (e == BlinkDetector.Event.TOGGLE_PAUSE) {
                 paused = !paused;
-                o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, curX, curY));
+                o.actions.add(new Action(paused ? ActionType.PAUSED : ActionType.RESUMED, outX, outY));
             } else if (!paused && config.blinkClicks) {
-                o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, curX, curY));
+                o.actions.add(new Action(e == BlinkDetector.Event.CLICK ? ActionType.TAP : ActionType.LONG_PRESS, outX, outY));
             }
         }
-        o.paused = paused;
 
-        // 3. Move the cursor (not while paused or while the eyes are closing).
+        // 4. Move the cursor (not while paused or while the eyes are closing).
         if (!paused && !blink.frozen(t)) {
-            float u = (head[0] - yaw0) * HEAD_GAIN_X;
-            float v = (head[1] - pitch0) * HEAD_GAIN_Y;
+            float u = head[0] - yaw0, v = head[1] - pitch0;
+            Calibrator.Gains g = config.gains;
+            float fxr = u * (g == null ? HEAD_GAIN_X : (u < 0 ? g.left : g.right));
+            float fyr = v * (g == null ? HEAD_GAIN_Y : (v < 0 ? g.up : g.down));
             if (config.useEyes) {
-                u += (gaze[0] - gx0) * EYE_GAIN_X;
-                v += (gaze[1] - gy0) * EYE_GAIN_Y;
+                fxr += (gaze[0] - gx0) * EYE_GAIN_X;
+                fyr += (gaze[1] - gy0) * EYE_GAIN_Y;
             }
-            float tx = screenW / 2f + u * config.sensitivity * screenW;
-            float ty = screenH / 2f + v * config.sensitivity * screenH;
-            float sx = (float) fx.filter(t, tx), sy = (float) fy.filter(t, ty);
-            if (Math.hypot(sx - curX, sy - curY) > config.deadZonePx) {
-                curX = clamp(sx, 0, screenW - 1);
-                curY = clamp(sy, 0, screenH - 1);
-            }
+            float tx = screenW / 2f + fxr * config.sensitivity * REACH * screenW;
+            float ty = screenH / 2f + fyr * config.sensitivity * REACH * screenH;
+            tx = clamp(tx, 0, screenW - 1); // pointing past the edge = at the edge
+            ty = clamp(ty, 0, screenH - 1);
+            float[] s = stabilizer.update(t, (float) fx.filter(t, tx), (float) fy.filter(t, ty));
+            curX = edgeSnap(s[0], screenW - 1);
+            curY = edgeSnap(s[1], screenH - 1);
+            float[] m = snapper.apply(curX, curY, screenW, screenH);
+            outX = clamp(m[0], 0, screenW - 1);
+            outY = clamp(m[1], 0, screenH - 1);
             if (config.dwellClicks && dwell.update(t, curX, curY)) {
-                o.actions.add(new Action(ActionType.TAP, curX, curY));
+                o.actions.add(new Action(ActionType.TAP, outX, outY));
             }
         }
 
-        // 4. Face gestures -> scroll.
+        // 5. Face gestures -> scroll.
         if (!paused && config.faceScroll) {
             if (mouth.update(t, Face.blend(blend, "jawOpen"))) {
-                o.actions.add(new Action(ActionType.SCROLL_DOWN, curX, curY));
+                o.actions.add(new Action(ActionType.SCROLL_DOWN, outX, outY));
             }
             float browUp = Math.max(Face.blend(blend, "browInnerUp"),
                     (Face.blend(blend, "browOuterUpLeft") + Face.blend(blend, "browOuterUpRight")) / 2f);
             if (brows.update(t, browUp)) {
-                o.actions.add(new Action(ActionType.SCROLL_UP, curX, curY));
+                o.actions.add(new Action(ActionType.SCROLL_UP, outX, outY));
             }
         }
 
-        o.x = curX;
-        o.y = curY;
         float blinkP = blink.clickProgress(t);
         float dwellP = config.dwellClicks && !paused ? dwell.progress(t) : 0f;
         o.progress = Math.max(blinkP, dwellP);
+        return finish(o);
+    }
+
+    private Output finish(Output o) {
+        o.x = outX;
+        o.y = outY;
+        o.paused = paused;
         return o;
+    }
+
+    /** Close to a screen edge = on it, so edges and corners are easy to hit. */
+    private float edgeSnap(float v, float max) {
+        float m = config.deadZonePx * 1.5f;
+        if (v < m) return 0;
+        if (v > max - m) return max;
+        return clamp(v, 0, max);
     }
 
     private static float clamp(float v, float lo, float hi) {

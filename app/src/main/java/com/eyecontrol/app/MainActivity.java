@@ -3,7 +3,6 @@ package com.eyecontrol.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -22,7 +21,7 @@ import android.widget.TextView;
  * Built in code (no XML layouts) to keep the project small.
  */
 public class MainActivity extends Activity {
-    private TextView cameraState, serviceState, runState;
+    private TextView cameraState, serviceState, runState, live;
     private Button startStop;
 
     @Override
@@ -37,7 +36,7 @@ public class MainActivity extends Activity {
         TextView title = text("שליטה עם העיניים", 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
-        col.addView(text("אב טיפוס ראשון: הראש מזיז את הסמן, העיניים לוחצות.", 15));
+        col.addView(text("גרסה 0.2: הראש מזיז את הסמן, העיניים לוחצות.", 15));
 
         col.addView(header("1. הרשאות"));
         cameraState = text("", 15);
@@ -54,39 +53,40 @@ public class MainActivity extends Activity {
         col.addView(runState);
         startStop = button("התחלה", v -> toggle());
         col.addView(startStop);
+        col.addView(button("כיול טווח הראש (10 שניות, פעם אחת)", v -> {
+            EyeControlService s = EyeControlService.get();
+            if (s != null) s.calibrate();
+        }));
+        col.addView(text("בכיול מופיעות 5 נקודות: במרכז, בצדדים, למעלה ולמטה. מכוונים את האף לכל נקודה אדומה עד שהיא נהיית ירוקה.", 13));
         col.addView(button("מרכוז (להסתכל ישר על מרכז המסך)", v -> {
             EyeControlService s = EyeControlService.get();
             if (s != null) s.recenter();
         }));
+        live = text("", 13);
+        col.addView(live);
 
         col.addView(header("3. הגדרות"));
-        SharedPreferences p = Prefs.sp(this);
-        col.addView(text("רגישות (כמה הסמן זז על כל תזוזת ראש)", 15));
-        SeekBar sens = new SeekBar(this);
-        sens.setMax(100); // 0.4 .. 2.4
-        sens.setProgress(Math.round((p.getFloat("sensitivity", 1f) - 0.4f) * 50));
-        sens.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
-                if (user) { Prefs.put(MainActivity.this, "sensitivity", 0.4f + v / 50f); reload(); }
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) {}
-            @Override public void onStopTrackingTouch(SeekBar s) {}
-        });
-        col.addView(sens);
+        col.addView(slider("רגישות: כמה הסמן זז על כל תזוזת ראש", "sensitivity", 1.0f, 0.4f, 2.4f));
+        col.addView(slider("החלקה: יותר = סמן יציב יותר אבל איטי יותר", "smoothing", 0.5f, 0f, 1f));
+        col.addView(slider("אורך מצמוץ ללחיצה (שניות)", "blink_seconds", 0.40f, 0.25f, 1.0f));
+        col.addView(check("משיכה לכפתורים קרובים (מגנט)", "snap", true));
+        col.addView(slider("חוזק המגנט", "snap_strength", 0.6f, 0.1f, 1f));
         col.addView(check("לחיצה במצמוץ ארוך", "blink_clicks", true));
+        col.addView(check("קריצה = לחיצה ארוכה", "wink_long_press", false));
         col.addView(check("לחיצה כשהסמן עומד במקום שנייה (Dwell)", "dwell", false));
         col.addView(check("פה פתוח = גלילה למטה, הרמת גבות = גלילה למעלה", "face_scroll", true));
         col.addView(check("גם העיניים מזיזות את הסמן (ניסיוני)", "use_eyes", false));
 
         col.addView(header("איך משתמשים"));
         col.addView(text(
-                "• להזיז את הראש קצת: הסמן הולך לאותו כיוון.\n"
-                + "• לעצום את שתי העיניים כחצי שנייה: לחיצה.\n"
-                + "• קריצה בעין אחת: לחיצה ארוכה.\n"
-                + "• לעצום עיניים 1.5 שניות: השהיה או המשך.\n"
-                + "• מצמוץ רגיל לא עושה כלום.\n"
-                + "• צבעי הסמן: כתום מתמרכז, כחול פועל, אפור בהשהיה, אדום לא רואה פנים.\n"
-                + "• עצירה: כפתור עצירה כאן או בהתראה.", 15));
+                "• להזיז את הראש קצת: הסמן הולך לאותו כיוון. ליד קצה המסך הוא נצמד לקצה.\n"
+                + "• לעצום את שתי העיניים לאורך המצמוץ שבהגדרות: לחיצה. הטבעת הירוקה על הסמן מתמלאת.\n"
+                + "• מצמוץ רגיל לא עושה כלום. הסמן קופא בזמן מצמוץ כדי שהלחיצה תהיה במקום.\n"
+                + "• ליד כפתור הסמן נמשך אליו (מגנט).\n"
+                + "• לעצום עיניים כשנייה וחצי ויותר: השהיה או המשך.\n"
+                + "• זיהוי המצמוץ לומד את העיניים שלך בדקה הראשונה. המספרים למעלה מראים מה הוא רואה.\n"
+                + "• מרכוז ועצירה גם מההתראה למעלה.\n"
+                + "• צבעי הסמן: כתום מתמרכז, כחול פועל, אפור בהשהיה, אדום לא רואה פנים.", 15));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
@@ -96,10 +96,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        EyeControlService.setStatusListener((t, running) -> runOnUiThread(() -> {
-            runState.setText("מצב: " + t);
-            startStop.setText(running ? "עצירה" : "התחלה");
-        }));
+        EyeControlService.setStatusListener(new EyeControlService.StatusListener() {
+            @Override
+            public void onStatus(String t, boolean running) {
+                runOnUiThread(() -> {
+                    runState.setText("מצב: " + t);
+                    startStop.setText(running ? "עצירה" : "התחלה");
+                    if (!running) live.setText("");
+                });
+            }
+
+            @Override
+            public void onLive(String t) {
+                runOnUiThread(() -> live.setText(t));
+            }
+        });
         refresh();
     }
 
@@ -178,6 +189,30 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setOnClickListener(l);
         return b;
+    }
+
+    /** A labeled slider for a float setting between lo and hi. */
+    private LinearLayout slider(String label, String key, float def, float lo, float hi) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text("", 15);
+        box.addView(t);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(100);
+        float now = Prefs.sp(this).getFloat(key, def);
+        bar.setProgress(Math.round((now - lo) / (hi - lo) * 100));
+        t.setText(label + ": " + String.format(java.util.Locale.US, "%.2f", now));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
+                float val = lo + (hi - lo) * v / 100f;
+                t.setText(label + ": " + String.format(java.util.Locale.US, "%.2f", val));
+                if (user) { Prefs.put(MainActivity.this, key, val); reload(); }
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(bar);
+        return box;
     }
 
     private CheckBox check(String s, String key, boolean def) {

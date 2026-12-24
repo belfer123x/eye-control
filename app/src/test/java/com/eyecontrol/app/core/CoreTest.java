@@ -102,9 +102,46 @@ public class CoreTest {
     }
 
     @Test
-    public void winkIsWink() {
-        assertEquals(List.of(BlinkDetector.Event.WINK),
-                blinks(new BlinkDetector(), new double[][] {{1, .05, .05}, {.5, .05, .9}, {1, .05, .05}}));
+    public void winkIsWinkOnlyWhenEnabled() {
+        double[][] wink = {{1, .05, .05}, {.5, .05, .9}, {1, .05, .05}};
+        assertTrue(blinks(new BlinkDetector(), wink).isEmpty());
+        BlinkDetector d = new BlinkDetector();
+        d.winks = true;
+        assertEquals(List.of(BlinkDetector.Event.WINK), blinks(d, wink));
+    }
+
+    @Test
+    public void blinkLengthSetting() {
+        BlinkDetector d = new BlinkDetector();
+        d.minBlink = 0.7;
+        double[][] half = {{1, .05, .05}, {.5, .9, .9}, {1, .05, .05}};
+        assertTrue("0.5 s is too short when the setting is 0.7 s", blinks(d, half).isEmpty());
+        assertEquals(List.of(BlinkDetector.Event.CLICK),
+                blinks(d, new double[][] {{1, .05, .05}, {.9, .9, .9}, {1, .05, .05}}));
+        assertTrue(d.pauseHold() >= 1.6);
+    }
+
+    @Test
+    public void adaptsToLowerLidsWhenLookingDown() {
+        BlinkDetector d = new BlinkDetector();
+        // normal for 2 s with a few natural blinks, then lids drop to 0.40 (looking down) for 10 s
+        List<BlinkDetector.Event> ev = blinks(d, new double[][] {
+            {2, .08, .08}, {.12, .95, .95}, {2, .08, .08}, {.12, .95, .95}, {1, .08, .08},
+            {10, .40, .40}});
+        assertTrue("no clicks or pauses from lowered lids: " + ev, ev.isEmpty());
+        assertFalse("cursor not stuck frozen", d.frozen(100));
+        // a deliberate blink from the lowered position still clicks
+        ev = blinks(d, new double[][] {{.6, .95, .95}, {.5, .40, .40}});
+        assertEquals(List.of(BlinkDetector.Event.CLICK), ev);
+    }
+
+    @Test
+    public void weakBlinkerStillClicks() {
+        // this person's lids only reach 0.55 when closed
+        BlinkDetector d = new BlinkDetector();
+        List<BlinkDetector.Event> ev = blinks(d, new double[][] {
+            {2, .05, .05}, {.12, .55, .55}, {2, .05, .05}, {.6, .55, .55}, {1, .05, .05}});
+        assertEquals(List.of(BlinkDetector.Event.CLICK), ev);
     }
 
     @Test
@@ -170,6 +207,90 @@ public class CoreTest {
         boolean again = false;
         for (int i = 0; i < 40; i++) again |= d.update(3.0 + i / FPS, 900, 500);
         assertTrue(again);
+    }
+
+    @Test
+    public void stabilizerHoldsStillButMovesSmoothly() {
+        Stabilizer st = new Stabilizer(16);
+        Random rnd = new Random(3);
+        float[] first = st.update(0, 500, 500);
+        for (int i = 1; i < 60; i++) {
+            float[] p = st.update(i / FPS, 500 + (float) rnd.nextGaussian() * 4, 500 + (float) rnd.nextGaussian() * 4);
+            assertEquals(first[0], p[0], 0f);
+            assertEquals(first[1], p[1], 0f);
+        }
+        // slow steady move: positions follow with no jump bigger than the step
+        float prev = 500;
+        for (int i = 60; i < 120; i++) {
+            float x = 500 + (i - 60) * 3f;
+            float[] p = st.update(i / FPS, x, 500);
+            assertTrue("jump " + (p[0] - prev), Math.abs(p[0] - prev) <= 20);
+            prev = p[0];
+        }
+        assertEquals(677, prev, 20);
+    }
+
+    @Test
+    public void calibratorLearnsAsymmetricRange() {
+        Calibrator c = new Calibrator();
+        c.begin(0);
+        double t = 0;
+        // this user turns 12 deg left, only 7 right, tilts 6 up, 9 down for the dots
+        double[][] pose = {{0, 0}, {-12, 0}, {7, 0}, {0, -6}, {0, 9}};
+        while (c.isRunning()) {
+            double[] p = pose[c.target()];
+            SyntheticFace f = SyntheticFace.head(p[0], p[1]);
+            float[] h = Face.head(f.x, f.y);
+            c.update(t, h[0], h[1], true);
+            t += 1 / FPS;
+        }
+        Calibrator.Gains g = c.result();
+        assertTrue(g != null);
+        assertTrue("right turn is shorter, so its gain is bigger: " + g, g.right > g.left * 1.4);
+        assertTrue("" + g, g.up > g.down);
+    }
+
+    @Test
+    public void calibratorRejectsNoMovement() {
+        Calibrator c = new Calibrator();
+        c.begin(0);
+        double t = 0;
+        SyntheticFace f = SyntheticFace.head(0, 0);
+        float[] h = Face.head(f.x, f.y);
+        while (c.isRunning()) {
+            c.update(t, h[0], h[1], true);
+            t += 1 / FPS;
+        }
+        assertTrue(c.result() == null);
+    }
+
+    @Test
+    public void snapperPullsTowardSmallButtonOnly() {
+        Snapper s = new Snapper();
+        s.strength = 0.6f;
+        s.radiusPx = 120;
+        float[] button = {400, 400, 480, 460};       // small, center 440,430
+        float[] row = {0, 1000, 1080, 1100};         // full-width list row
+        s.setTargets(new ArrayList<>(List.of(button, row)));
+        float[] p = s.apply(380, 380, W, H);         // near the button, outside it
+        assertTrue(p[0] > 380 && p[1] > 380);
+        float[] far = s.apply(100, 100, W, H);
+        assertEquals(100, far[0], 0.01);
+        float[] onRow = s.apply(200, 1080, W, H);    // inside the row: y pulled, x free
+        assertEquals(200, onRow[0], 0.01);
+        assertTrue(onRow[1] < 1080 && onRow[1] > 1040);
+        s.strength = 0;
+        assertEquals(380, s.apply(380, 380, W, H)[0], 0.01);
+    }
+
+    @Test
+    public void snapperStaysOnLockedNeighbor() {
+        Snapper s = new Snapper();
+        float[] a = {300, 300, 360, 360}, b = {380, 300, 440, 360};
+        s.setTargets(new ArrayList<>(List.of(a, b)));
+        s.apply(330, 330, W, H);                     // on a: locks a
+        float[] p = s.apply(372, 330, W, H);         // just past a's edge, closer to b
+        assertTrue("still pulled toward a: " + p[0], p[0] < 372);
     }
 
     // ---------------------------------------------------------------- Controller
@@ -287,6 +408,43 @@ public class CoreTest {
         s.run(2.0, 6, 0, eyes(0.05f)); // rest
         long taps = s.types().stream().filter(a -> a == Controller.ActionType.TAP).count();
         assertEquals(1, taps);
+    }
+
+    @Test
+    public void calibrationLetsSmallHeadTurnsReachTheCorners() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        s.c.startCalibration(s.t);
+        double[][] pose = {{0, 0}, {-5, 0}, {5, 0}, {0, -4}, {0, 4}}; // small comfortable range
+        int guard = 0;
+        while (s.c.isCalibrating() && guard++ < 1000) {
+            Controller.Output o = s.last;
+            int i = o == null || o.calibIndex < 0 ? 0 : o.calibIndex;
+            s.run(1 / FPS, pose[i][0], pose[i][1], eyes(0.05f));
+        }
+        assertTrue(s.types().toString(), s.types().contains(Controller.ActionType.CALIBRATED));
+        assertTrue(s.c.config.gains != null);
+        s.run(1, 0, 0, eyes(0.05f));               // recenter after the dots
+        s.run(2, 5.5, 4.5, eyes(0.05f));           // just past the calibrated range
+        assertTrue("x " + s.last.x, s.last.x >= W - 2);
+        assertTrue("y " + s.last.y, s.last.y >= H - 2);
+        s.run(2, -5.5, -4.5, eyes(0.05f));
+        assertTrue(s.last.x <= 1 && s.last.y <= 1);
+    }
+
+    @Test
+    public void tapLandsOnSnappedButton() {
+        Sim s = new Sim(new Controller.Config());
+        s.run(1, 0, 0, eyes(0.05f));
+        float cx = W / 2f, cy = H / 2f;
+        s.c.snapper.setTargets(new ArrayList<>(List.of(new float[] {cx + 20, cy + 20, cx + 80, cy + 60})));
+        s.run(1, 0.3, 0.2, eyes(0.05f));
+        s.run(0.6, 0.3, 0.2, eyes(0.9f));
+        s.run(0.2, 0.3, 0.2, eyes(0.05f));
+        Controller.Action tap = null;
+        for (Controller.Action a : s.actions) if (a.type == Controller.ActionType.TAP) tap = a;
+        assertTrue(tap != null);
+        assertTrue("pulled toward the button: " + tap, tap.x > cx + 10 && tap.y > cy + 10);
     }
 
     @Test

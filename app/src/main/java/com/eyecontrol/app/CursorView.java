@@ -8,7 +8,7 @@ import android.view.View;
 
 /** The round cursor drawn over every app. A ring fills while a blink or dwell click is coming. */
 public class CursorView extends View {
-    public enum State { ACTIVE, PAUSED, NO_FACE, CENTERING }
+    public enum State { ACTIVE, PAUSED, NO_FACE, CENTERING, TARGET }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -37,6 +37,14 @@ public class CursorView extends View {
     @Override
     protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2f;
+        if (state == State.TARGET) { // calibration dot: shrinks while you aim, green while recording
+            boolean recording = progress >= 1f;
+            fill.setColor(recording ? 0xFF43A047 : 0xFFE53935);
+            c.drawCircle(w / 2, h / 2, r * (recording ? 0.45f : 1f - 0.55f * progress), fill);
+            dot.setColor(0xFFFFFFFF);
+            c.drawCircle(w / 2, h / 2, r * 0.12f, dot);
+            return;
+        }
         int color;
         switch (state) {
             case ACTIVE: color = 0xFF1E88E5; break;     // blue
