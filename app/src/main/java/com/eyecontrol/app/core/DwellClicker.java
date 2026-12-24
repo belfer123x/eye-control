@@ -7,7 +7,7 @@ package com.eyecontrol.app.core;
 public class DwellClicker {
     public double seconds;
     public float radiusPx;
-    private boolean hasAnchor, armed = true;
+    private boolean hasAnchor, armed = true, armNext = true;
     private float ax, ay;
     private double since;
 
@@ -18,11 +18,11 @@ public class DwellClicker {
 
     public boolean update(double t, float x, float y) {
         if (!hasAnchor || Math.hypot(x - ax, y - ay) > radiusPx) {
-            hasAnchor = true;
+            armed = hasAnchor || armNext;
+            hasAnchor = armNext = true;
             ax = x;
             ay = y;
             since = t;
-            armed = true;
             return false;
         }
         if (armed && t - since >= seconds) {
@@ -37,7 +37,14 @@ public class DwellClicker {
         return (float) Math.min(1.0, (t - since) / seconds);
     }
 
+    /** Start counting again from zero, wherever the cursor is next. */
     public void reset() {
         hasAnchor = false;
+    }
+
+    /** No click where the cursor is now: it has to move somewhere else first. */
+    public void disarm() {
+        hasAnchor = false;
+        armNext = false;
     }
 }
