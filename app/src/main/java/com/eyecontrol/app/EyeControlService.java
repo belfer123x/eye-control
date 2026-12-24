@@ -38,6 +38,8 @@ import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.LifecycleRegistry;
 
 import com.eyecontrol.app.core.Controller;
+import com.eyecontrol.app.core.Snapper;
+import com.eyecontrol.app.core.TargetFilter;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -82,6 +84,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private int cursorSize, targetSize;
     private boolean running;
     private long lastFaceMs, lastLiveMs;
+    private int lastRotation = -1;
 
     // finding buttons for the magnet, on a background thread
     private HandlerThread scanThread;
@@ -182,10 +185,18 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         }
         Prefs.load(this, config);
         controller = new Controller(config);
-        startAsForeground();
+        try {
+            startAsForeground();
+        } catch (RuntimeException e) {
+            // e.g. Android 14+ refuses a camera foreground service when the app isn't on screen.
+            // Without this the whole service crashes and Android may turn it off.
+            status("לא הצלחתי להפעיל את המצלמה: " + e.getMessage());
+            return;
+        }
         showCursor();
         lifecycle.setCurrentState(Lifecycle.State.RESUMED);
         tracker = new FaceTracker(this, this, this);
+        lastRotation = -1;
         tracker.start();
         running = true;
         lastFaceMs = SystemClock.uptimeMillis();
@@ -216,7 +227,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     }
 
     public void recenter() {
-        if (controller != null) {
+        if (running && controller != null) {
             controller.requestCenter();
             status("מתמרכז: הסתכלו ישר על מרכז המסך");
         }
@@ -268,7 +279,8 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
-        p.gravity = Gravity.TOP | Gravity.START;
+        // LEFT, not START: x is always measured from the left, also in Hebrew (RTL).
+        p.gravity = Gravity.TOP | Gravity.LEFT;
         if (Build.VERSION.SDK_INT >= 28) {
             p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
@@ -334,10 +346,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     /** Full screen size in pixels for the current rotation (same coordinates as gestures). */
     @SuppressWarnings("deprecation")
     private int[] screenSize() {
-        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Point p = new Point();
-        d.getRealSize(p);
+        display().getRealSize(p);
         return new int[] {p.x, p.y};
+    }
+
+    private Display display() {
+        return getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
     }
 
     // ------------------------------------------------------------ buttons for the magnet
@@ -347,23 +362,30 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         scanQueued = true;
         scanHandler.postDelayed(() -> {
             scanQueued = false;
-            List<float[]> rects = findButtons();
+            Snapper.Targets found = Snapper.prepare(findButtons()); // the slow part, off the main thread
             main.post(() -> {
-                if (controller != null) controller.snapper.setTargets(rects);
+                if (controller != null) controller.snapper.setPrepared(found);
             });
         }, 250);
     }
 
-    /** Clickable things on screen, as {left, top, right, bottom} in screen pixels. */
-    @SuppressWarnings("deprecation")
+    /**
+     * Clickable things on screen, as {left, top, right, bottom} in screen pixels.
+     * Runs on the scan thread. Which nodes count is decided by core/TargetFilter.
+     */
     private List<float[]> findButtons() {
-        List<float[]> out = new ArrayList<>();
         int[] s = screenSize();
-        float maxArea = 0.35f * s[0] * s[1];
+        TargetFilter filter = new TargetFilter(s[0], s[1]);
         Rect r = new Rect();
         try {
-            for (AccessibilityWindowInfo w : getWindows()) {
-                if (w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+            List<AccessibilityWindowInfo> windows = new ArrayList<>(getWindows());
+            // top-most first (getWindows already does this; sort to be sure)
+            windows.sort((a, b) -> Integer.compare(b.getLayer(), a.getLayer()));
+            for (AccessibilityWindowInfo w : windows) {
+                w.getBoundsInScreen(r);
+                boolean overlay = w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY;
+                filter.beginWindow(r.left, r.top, r.right, r.bottom, overlay);
+                if (overlay) continue;
                 AccessibilityNodeInfo root = w.getRoot();
                 if (root == null) continue;
                 ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
@@ -372,14 +394,9 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
                 while (!queue.isEmpty() && seen++ < MAX_NODES) {
                     AccessibilityNodeInfo n = queue.poll();
                     if (n == null) continue;
-                    if (n.isVisibleToUser()
-                            && (n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable())) {
-                        n.getBoundsInScreen(r);
-                        float area = (float) r.width() * r.height();
-                        if (r.width() > 4 && r.height() > 4 && area < maxArea) {
-                            out.add(new float[] {r.left, r.top, r.right, r.bottom});
-                        }
-                    }
+                    n.getBoundsInScreen(r);
+                    filter.addNode(r.left, r.top, r.right, r.bottom, n.isVisibleToUser(),
+                            n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isEditable());
                     for (int i = 0; i < n.getChildCount(); i++) {
                         AccessibilityNodeInfo c = n.getChild(i);
                         if (c != null) queue.add(c);
@@ -389,7 +406,7 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
         } catch (Exception ignored) {
             // windows can vanish while we look: just use what we found
         }
-        return out;
+        return filter.finish();
     }
 
     // ------------------------------------------------------------ camera results
@@ -416,6 +433,11 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void handleFace(float[] x, float[] y, Map<String, Float> blend, long timeMs) {
         if (!running || controller == null || cursor == null) return;
         lastFaceMs = SystemClock.uptimeMillis();
+        int rotation = display().getRotation();
+        if (rotation != lastRotation && tracker != null) {
+            lastRotation = rotation; // the phone turned: keep camera frames upright for the new screen
+            tracker.setTargetRotation(rotation);
+        }
         int[] s = screenSize();
         Controller.Output o = controller.update(timeMs / 1000.0, x, y, blend, s[0], s[1]);
         moveCursor(o.x, o.y);
@@ -443,11 +465,13 @@ public class EyeControlService extends AccessibilityService implements Lifecycle
     private void perform(Controller.Action a, int[] screen) {
         switch (a.type) {
             case TAP:
-                gesture(a.x, a.y, a.x, a.y, 60);
+            case LONG_PRESS: {
+                // inside the screen as it is now (the cursor may be from before a rotation)
+                float x = Math.max(0, Math.min(screen[0] - 1, a.x));
+                float y = Math.max(0, Math.min(screen[1] - 1, a.y));
+                gesture(x, y, x, y, a.type == Controller.ActionType.TAP ? 60 : 800);
                 break;
-            case LONG_PRESS:
-                gesture(a.x, a.y, a.x, a.y, 800);
-                break;
+            }
             case SCROLL_DOWN: // finger moves up = content scrolls down
                 gesture(screen[0] / 2f, screen[1] * 0.70f, screen[0] / 2f, screen[1] * 0.35f, 350);
                 break;
