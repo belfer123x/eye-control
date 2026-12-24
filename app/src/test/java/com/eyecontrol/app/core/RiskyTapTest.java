@@ -34,6 +34,12 @@ public class RiskyTapTest {
     }
 
     @Test
+    public void ourOwnStopButton() {
+        risky("עצירה");
+        safe("התחלה", "מרכוז", "כיול");
+    }
+
+    @Test
     public void unrelatedWordsAreSafe() {
         safe("display", "Display settings", "recall", "Recall", "border", "sender", "callback", "preorders", "payload", "buyer",
                 "שלחן", "שולחן", "השלם", "השלם הרשמה", "שלום", "זמן", "מחר", "משלוח", "העברית", "אישור", "ביטול", "שיחה חדשה",
@@ -130,6 +136,24 @@ public class RiskyTapTest {
         assertTrue(r.hold(10, 200, 300, "Pay"));
         assertTrue("blink and dwell together", r.hold(10.2, 200, 300, "Pay"));
         assertFalse(r.hold(11, 200, 300, "Pay"));
+    }
+
+    @Test
+    public void aCountdownOnTheButtonDoesNotBlockIt() {
+        RiskyTap r = new RiskyTap();
+        assertTrue(r.hold(10, 200, 300, "Pay (0:12)"));
+        assertFalse(r.hold(12, 200, 300, "Pay (0:10)"));
+    }
+
+    @Test
+    public void slowDwellGetsEnoughTime() {
+        RiskyTap r = new RiskyTap();
+        r.setDwell(true, 3);
+        assertTrue(r.hold(10, 200, 300, "Pay"));
+        assertFalse(r.hold(15.5, 200, 300, "Pay"));
+        r.setDwell(false, 3);
+        assertTrue(r.hold(20, 200, 300, "Pay"));
+        assertTrue("4 seconds again", r.hold(25.5, 200, 300, "Pay"));
     }
 
     @Test
